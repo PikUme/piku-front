@@ -140,18 +140,30 @@ describe('FriendList', () => {
     expect(mockGetFriends.mock.calls).toEqual([[0, 20]]);
   });
 
-  it('첫 페이지를 불러오는 동안 친구 행 스켈레톤 5개를 표시한다', () => {
-    mockGetFriends.mockReturnValue(
-      createDeferred<PaginatedFriendsResponse>().promise,
-    );
+  it('첫 페이지를 불러오는 동안 200ms 이상 지연될 때만 친구 행 스켈레톤 5개를 표시한다', () => {
+    vi.useFakeTimers();
+    try {
+      mockGetFriends.mockReturnValue(
+        createDeferred<PaginatedFriendsResponse>().promise,
+      );
 
-    render(<FriendList />);
+      render(<FriendList />);
 
-    expect(screen.getByRole('status')).toBeInTheDocument();
-    expect(screen.getAllByTestId('friend-list-skeleton-row')).toHaveLength(5);
-    expect(
-      screen.queryByText('친구를 불러오는 중...'),
-    ).not.toBeInTheDocument();
+      expect(screen.queryByRole('status')).not.toBeInTheDocument();
+      expect(screen.queryByRole('list')).not.toBeInTheDocument();
+      expect(
+        screen.queryByText('친구 목록이 비었습니다.'),
+      ).not.toBeInTheDocument();
+
+      act(() => {
+        vi.advanceTimersByTime(200);
+      });
+
+      expect(screen.getByRole('status')).toBeInTheDocument();
+      expect(screen.getAllByTestId('friend-list-skeleton-row')).toHaveLength(5);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('첫 페이지 조회가 끝나면 스켈레톤을 실제 친구 목록으로 교체한다', async () => {
@@ -163,7 +175,7 @@ describe('FriendList', () => {
     expect(screen.queryByRole('status')).not.toBeInTheDocument();
   });
 
-  it('다음 페이지를 불러오는 동안 기존 목록 아래에 스켈레톤 1개를 표시한다', async () => {
+  it('다음 페이지를 불러오는 동안 200ms 이상 지연될 때만 기존 목록 아래에 스켈레톤 1개를 표시한다', async () => {
     mockGetFriends
       .mockResolvedValueOnce(firstFriendPage)
       .mockReturnValueOnce(createDeferred<PaginatedFriendsResponse>().promise);
@@ -172,19 +184,28 @@ describe('FriendList', () => {
 
     expect(await screen.findByTestId('friend-friend-1')).toBeInTheDocument();
 
-    await act(async () => {
-      intersectionCallback(
-        [{ isIntersecting: true } as IntersectionObserverEntry],
-        new MockIntersectionObserver(
-          () => {},
-        ) as unknown as IntersectionObserver,
-      );
-    });
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        intersectionCallback(
+          [{ isIntersecting: true } as IntersectionObserverEntry],
+          new MockIntersectionObserver(
+            () => {},
+          ) as unknown as IntersectionObserver,
+        );
+      });
 
-    await waitFor(() => {
       expect(mockGetFriends).toHaveBeenNthCalledWith(2, 1, 20);
-    });
-    expect(screen.getByTestId('friend-friend-1')).toBeInTheDocument();
-    expect(screen.getAllByTestId('friend-list-skeleton-row')).toHaveLength(1);
+      expect(screen.getByTestId('friend-friend-1')).toBeInTheDocument();
+      expect(screen.queryAllByTestId('friend-list-skeleton-row')).toHaveLength(0);
+
+      act(() => {
+        vi.advanceTimersByTime(200);
+      });
+
+      expect(screen.getAllByTestId('friend-list-skeleton-row')).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

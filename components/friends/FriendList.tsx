@@ -6,6 +6,7 @@ import { Friend } from '@/types/friend';
 import { deleteFriend, getFriends } from '@/lib/api/friend';
 import FriendActionConfirmModal from '@/components/feed/FriendActionConfirmModal';
 import FriendListSkeleton from '@/components/friends/FriendListSkeleton';
+import { useDelayedLoading } from '@/hooks/useDelayedLoading';
 
 const PAGE_SIZE = 20;
 
@@ -13,6 +14,7 @@ const FriendList = () => {
   const [friends, setFriends] = useState<Friend[]>([]);
   const [hasNext, setHasNext] = useState(true);
   const [isLoading, setIsLoading] = useState(false);
+  const isSkeletonVisible = useDelayedLoading(isLoading);
   const [initialLoad, setInitialLoad] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const observer = useRef<IntersectionObserver | null>(null);
@@ -113,8 +115,8 @@ const FriendList = () => {
     }
   };
 
-  if (isLoading && !initialLoad) {
-    return <FriendListSkeleton count={5} />;
+  if (!initialLoad && !error) {
+    return isSkeletonVisible ? <FriendListSkeleton count={5} /> : null;
   }
 
   if (initialLoad && friends.length === 0 && !isLoading && !error) {
@@ -155,7 +157,7 @@ const FriendList = () => {
           );
         })}
       </ul>
-      {isLoading && <FriendListSkeleton count={1} />}
+      {isSkeletonVisible && <FriendListSkeleton count={1} />}
       {error && (
         <div className="py-4 text-center" role="alert">
           <p>{error}</p>

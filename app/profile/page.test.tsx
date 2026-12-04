@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import ProfileRedirectPage from './page';
@@ -25,16 +25,21 @@ describe('ProfileRedirectPage', () => {
     vi.clearAllMocks();
   });
 
-  it('현재 사용자 프로필로 이동하는 동안 같은 스켈레톤을 표시한다', async () => {
-    render(<ProfileRedirectPage />);
+  it('현재 사용자 프로필로 이동이 지연(200ms 이상)될 때만 스켈레톤을 표시한다', async () => {
+    vi.useFakeTimers();
+    try {
+      render(<ProfileRedirectPage />);
 
-    expect(screen.getByRole('status')).toBeInTheDocument();
-    expect(
-      screen.queryByText('프로필 페이지로 이동 중입니다...'),
-    ).not.toBeInTheDocument();
+      expect(mockReplace).toHaveBeenCalledWith('/profile/user-1');
+      expect(screen.queryByRole('status')).not.toBeInTheDocument();
 
-    await waitFor(() =>
-      expect(mockReplace).toHaveBeenCalledWith('/profile/user-1'),
-    );
+      act(() => {
+        vi.advanceTimersByTime(200);
+      });
+
+      expect(screen.getByRole('status')).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

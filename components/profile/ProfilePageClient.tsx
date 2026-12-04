@@ -10,6 +10,7 @@ import { UserProfileResponseDTO } from '@/types/profile';
 import { getUserProfile } from '@/lib/api/user';
 import { getDaysInMonth } from '@/lib/utils/date';
 import useAuthStore from '@/components/store/authStore';
+import { useDelayedLoading } from '@/hooks/useDelayedLoading';
 
 interface ProfilePageClientProps {
   userId: string;
@@ -22,6 +23,7 @@ const ProfilePageClient = ({ userId }: ProfilePageClientProps) => {
     null,
   );
   const [isLoading, setIsLoading] = useState(true);
+  const isSkeletonVisible = useDelayedLoading(isLoading);
   const { user: currentUser } = useAuthStore();
 
   useEffect(() => {
@@ -65,7 +67,7 @@ const ProfilePageClient = ({ userId }: ProfilePageClientProps) => {
   }, [userId, currentUser, router, pathname]);
 
   if (isLoading) {
-    return <ProfileSkeleton />;
+    return isSkeletonVisible ? <ProfileSkeleton /> : null;
   }
 
   if (!profileData) {

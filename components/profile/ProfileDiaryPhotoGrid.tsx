@@ -27,12 +27,14 @@ const ProfileDiaryPhotoGrid = ({ userId }: ProfileDiaryPhotoGridProps) => {
   const [diaries, setDiaries] = useState<CalendarDiaryResponseDTO[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [hasNext, setHasNext] = useState(false);
-  const [isLoading, setIsLoading] = useState(false);
+  const [isLoading, setIsLoading] = useState(() => Boolean(userId));
   const [isLoadingMore, setIsLoadingMore] = useState(false);
   const [isError, setIsError] = useState(false);
   const [selectedDiary, setSelectedDiary] = useState<DiaryDetail | null>(null);
   const [isLoadingDetail, setIsLoadingDetail] = useState(false);
   const isLoadingDetailRef = useRef(false);
+  const isInitialSkeletonVisible = useDelayedLoading(isLoading);
+  const isLoadMoreSkeletonVisible = useDelayedLoading(isLoadingMore);
   const isDetailSkeletonVisible = useDelayedLoading(isLoadingDetail);
   const hasDetailHistoryEntryRef = useRef(false);
   const isDesktop = useMediaQuery({ query: '(min-width: 768px)' });
@@ -150,7 +152,9 @@ const ProfileDiaryPhotoGrid = ({ userId }: ProfileDiaryPhotoGridProps) => {
   };
 
   if (isLoading) {
-    return <ProfileDiaryPhotoGridSkeleton count={9} />;
+    return isInitialSkeletonVisible ? (
+      <ProfileDiaryPhotoGridSkeleton count={9} />
+    ) : null;
   }
 
   if (isError) {
@@ -194,7 +198,7 @@ const ProfileDiaryPhotoGrid = ({ userId }: ProfileDiaryPhotoGridProps) => {
             )}
           </button>
         ))}
-        {isLoadingMore && (
+        {isLoadMoreSkeletonVisible && (
           <ProfileDiaryPhotoGridSkeleton count={3} tilesOnly />
         )}
       </div>

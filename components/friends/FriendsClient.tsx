@@ -63,8 +63,7 @@ const FriendsClient = () => {
     } catch (error) {
       if (!state.active) return;
       state.failed = true;
-      setRequestsError('친구 요청 목록을 불러오지 못했습니다.');
-      console.error('친구 요청 목록을 불러오는데 실패했습니다:', error);
+      setRequestsError('잠시 후 다시 시도해 주세요.');
     } finally {
       state.inFlight = false;
       if (state.active) setRequestsLoading(false);
@@ -167,11 +166,6 @@ const FriendsClient = () => {
               onReject={handleReject}
               lastRequestElementRef={lastRequestElementRef}
             />
-          )}
-          {requestsLoading && (
-            <div className="text-center p-4">
-              <p>요청 목록을 불러오는 중...</p>
-            </div>
           )}
           {requestsError && (
             <div className="py-4 text-center" role="alert">

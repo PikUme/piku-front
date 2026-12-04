@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FriendshipStatus } from '@/types/friend';
 import ProfilePageClient from '../ProfilePageClient';
@@ -37,15 +37,26 @@ describe('ProfilePageClient', () => {
     vi.restoreAllMocks();
   });
 
-  it('프로필 API가 대기 중일 때 스켈레톤을 표시한다', () => {
-    getUserProfile.mockReturnValue(new Promise(() => {}));
+  it('프로필 API가 200ms 이상 대기 중일 때만 스켈레톤을 표시한다', () => {
+    vi.useFakeTimers();
+    try {
+      getUserProfile.mockReturnValue(new Promise(() => {}));
 
-    render(<ProfilePageClient userId="user-1" />);
+      render(<ProfilePageClient userId="user-1" />);
 
-    expect(screen.getByRole('status')).toBeInTheDocument();
-    expect(
-      screen.queryByText('프로필을 불러오는 중...'),
-    ).not.toBeInTheDocument();
+      expect(screen.queryByRole('status')).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole('img', { name: '프로필 정보를 찾을 수 없습니다.' }),
+      ).not.toBeInTheDocument();
+
+      act(() => {
+        vi.advanceTimersByTime(200);
+      });
+
+      expect(screen.getByRole('status')).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('프로필 API 성공 후 스켈레톤을 실제 프로필로 교체한다', async () => {

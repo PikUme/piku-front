@@ -166,25 +166,35 @@ describe('ProfileClient', () => {
     expect(sendFriendRequest).toHaveBeenCalledWith('user-2');
   });
 
-  it('사진 탭 최초 로딩 중 9개의 사진 스켈레톤을 표시한다', async () => {
-    getUserGallery.mockReturnValueOnce(new Promise(() => {}));
+  it('사진 탭 최초 로딩이 200ms 이상 지연될 때만 9개의 사진 스켈레톤을 표시한다', () => {
+    vi.useFakeTimers();
+    try {
+      getUserGallery.mockReturnValueOnce(new Promise(() => {}));
 
-    render(<ProfileClient profileData={profileData} />);
+      render(<ProfileClient profileData={profileData} />);
 
-    fireEvent.click(screen.getByRole('button', { name: '사진' }));
+      fireEvent.click(screen.getByRole('button', { name: '사진' }));
 
-    const loadingStatus = await screen.findByRole('status');
+      expect(screen.queryByRole('status')).not.toBeInTheDocument();
+      expect(
+        screen.queryByText('사진이 있는 일기가 없어요.'),
+      ).not.toBeInTheDocument();
 
-    expect(loadingStatus).toHaveTextContent('사진을 불러오는 중');
-    expect(
-      screen.getAllByTestId('profile-diary-photo-skeleton-tile'),
-    ).toHaveLength(9);
-    expect(
-      screen.queryByText('사진을 불러오는 중...'),
-    ).not.toBeInTheDocument();
+      act(() => {
+        vi.advanceTimersByTime(200);
+      });
+
+      const loadingStatus = screen.getByRole('status');
+      expect(loadingStatus).toHaveTextContent('사진을 불러오는 중');
+      expect(
+        screen.getAllByTestId('profile-diary-photo-skeleton-tile'),
+      ).toHaveLength(9);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
-  it('사진 더 보기 로딩 중 기존 사진 뒤에 3개의 스켈레톤을 표시한다', async () => {
+  it('사진 더 보기 로딩이 200ms 이상 지연될 때만 기존 사진 뒤에 3개의 스켈레톤을 표시한다', async () => {
     getUserGallery
       .mockResolvedValueOnce({
         items: [
@@ -204,21 +214,36 @@ describe('ProfileClient', () => {
     render(<ProfileClient profileData={profileData} />);
 
     fireEvent.click(screen.getByRole('button', { name: '사진' }));
-    fireEvent.click(await screen.findByRole('button', { name: '더 보기' }));
+    const loadMoreBtn = await screen.findByRole('button', { name: '더 보기' });
 
-    expect(
-      screen.getByRole('img', { name: '2026-05-02 일기 사진' }),
-    ).toBeInTheDocument();
-    expect(screen.getByTestId('profile-diary-photo-grid')).toHaveAttribute(
-      'aria-busy',
-      'true',
-    );
-    expect(
-      screen.getAllByTestId('profile-diary-photo-skeleton-tile'),
-    ).toHaveLength(3);
-    expect(
-      screen.queryByRole('button', { name: '더 보기' }),
-    ).not.toBeInTheDocument();
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(loadMoreBtn);
+
+      expect(
+        screen.getByRole('img', { name: '2026-05-02 일기 사진' }),
+      ).toBeInTheDocument();
+      expect(screen.getByTestId('profile-diary-photo-grid')).toHaveAttribute(
+        'aria-busy',
+        'true',
+      );
+      expect(
+        screen.queryAllByTestId('profile-diary-photo-skeleton-tile'),
+      ).toHaveLength(0);
+
+      act(() => {
+        vi.advanceTimersByTime(200);
+      });
+
+      expect(
+        screen.getAllByTestId('profile-diary-photo-skeleton-tile'),
+      ).toHaveLength(3);
+      expect(
+        screen.queryByRole('button', { name: '더 보기' }),
+      ).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('Diary 섹션 선택 UI에서 사진을 선택하면 갤러리 API로 사진 그리드를 불러온다', async () => {
