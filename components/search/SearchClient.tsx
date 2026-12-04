@@ -99,7 +99,7 @@ const SearchClient = () => {
   }, [query, loadNextPage]);
 
   return (
-    <div className="max-w-xl mx-auto p-4">
+    <div className="mx-auto max-w-xl px-4 pb-[calc(5.25rem_+_env(safe-area-inset-bottom))] pt-4 xl:pb-4">
       <input
         type="text"
         value={query}

@@ -395,7 +395,7 @@ const FeedClient = () => {
   }
 
   return (
-    <div className="mx-auto max-w-[600px] pt-[3.75rem] xl:pt-0">
+    <div className="mx-auto max-w-[600px] pb-[calc(5.25rem_+_env(safe-area-inset-bottom))] pt-[3.75rem] xl:pb-0 xl:pt-0">
       <FeedSortSubHeader
         selectedSort={selectedSort}
         onSortChange={handleSortChange}

@@ -8,19 +8,22 @@ import {
   LogOut,
   Search,
   Settings,
+  SquarePen,
   User,
 } from 'lucide-react';
-import Image from 'next/image';
 import Link from 'next/link';
 import { useState, useEffect, useRef } from 'react';
 import { usePathname } from 'next/navigation';
 import { logout } from '@/lib/api/auth';
 import { useBodyScrollLock } from '@/hooks/useBodyScrollLock';
-import useAuthStore from '@/components/store/authStore';
-import { getBottomNavCharacterImage } from '@/lib/utils/bottomNavCharacter';
-import BottomNavSurface from './BottomNavSurface';
+import BottomNavSurface, {
+  getBottomNavIconClassName,
+  useAdaptiveBottomNavInk,
+} from './BottomNavSurface';
 import InquiryModal from './InquiryModal';
 
+const controlClassName =
+  'pointer-events-auto flex h-12 w-full touch-manipulation items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-400/70 dark:focus-visible:ring-orange-300/70';
 const BottomNav = () => {
   const today = new Date();
   const year = today.getFullYear();
@@ -31,8 +34,10 @@ const BottomNav = () => {
   const [isInquiryModalOpen, setIsInquiryModalOpen] = useState(false);
   const hasModalHistoryEntryRef = useRef(false);
   const pathname = usePathname();
-  const user = useAuthStore(state => state.user);
-  const characterImage = getBottomNavCharacterImage(user?.avatarUrl);
+  const { navRef, tones } = useAdaptiveBottomNavInk<HTMLElement>(
+    5,
+    pathname,
+  );
   useBodyScrollLock(isModalOpen);
 
   const handleLogout = async () => {
@@ -89,17 +94,23 @@ const BottomNav = () => {
   const isPathActive = (path: string, exact = true) =>
     exact ? pathname === path : pathname.startsWith(path);
 
-  const getIconClass = (active: boolean) =>
-    `flex h-11 w-11 touch-manipulation items-center justify-center justify-self-center rounded-full transition-colors hover:text-orange-500 active:opacity-70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-400 focus-visible:ring-offset-2 dark:hover:text-orange-400 dark:focus-visible:ring-orange-300 dark:focus-visible:ring-offset-black ${
-      active
-        ? 'text-orange-500 dark:text-orange-400'
-        : 'text-gray-400 dark:text-gray-500'
-    }`;
-
   const isMoreActive =
+    isModalOpen ||
     pathname.startsWith('/profile') ||
     pathname.startsWith('/settings') ||
     pathname.startsWith('/friends');
+  const isDiaryCreateActive = pathname.startsWith('/diary/new/');
+  const activeIndex = isMoreActive
+    ? 4
+    : isPathActive('/')
+      ? 0
+      : isPathActive('/feed')
+        ? 1
+        : isDiaryCreateActive
+          ? 2
+          : isPathActive('/search')
+            ? 3
+            : null;
 
   return (
     <>
@@ -115,103 +126,141 @@ const BottomNav = () => {
         .animate-slide-up {
           animation: slide-up 0.25s ease-out;
         }
+        @media (prefers-reduced-motion: reduce) {
+          .animate-slide-up {
+            animation: none;
+          }
+        }
       `}</style>
-      <footer className="fixed inset-x-0 bottom-0 z-20 h-[calc(84px_+_env(safe-area-inset-bottom))] xl:hidden">
-        <BottomNavSurface testIdPrefix="bottom-nav" />
-        <nav aria-label="모바일 하단 네비게이션" className="contents">
-          <div className="absolute left-0 top-[37.5px] grid h-11 w-[calc(50%_-_48px)] grid-cols-[25px_25px] justify-evenly">
+      <footer className="pointer-events-none fixed left-[50vw] bottom-0 z-20 h-[calc(84px_+_env(safe-area-inset-bottom))] w-[min(100vw,390px)] -translate-x-1/2 xl:hidden">
+        <div
+          className="pointer-events-none absolute inset-x-3 bottom-[calc(8px_+_env(safe-area-inset-bottom))] h-16"
+        >
+          <BottomNavSurface
+            testIdPrefix="bottom-nav"
+            itemCount={5}
+            activeIndex={activeIndex}
+            isActionPressed={false}
+          />
+          <nav
+            ref={navRef}
+            aria-label="모바일 하단 네비게이션"
+            className="pointer-events-none relative grid h-full grid-cols-5 items-center"
+          >
             <Link
               href="/"
               aria-label="홈"
               aria-current={isPathActive('/') ? 'page' : undefined}
-              className={getIconClass(isPathActive('/'))}
+              className={controlClassName}
             >
-              <Home className="h-[25px] w-[25px]" />
+              <Home
+                aria-hidden="true"
+                className={getBottomNavIconClassName(activeIndex === 0, tones[0] ?? 'dark')}
+                data-ink-tone={activeIndex === 0 ? 'brand' : tones[0]}
+                strokeWidth={2}
+              />
             </Link>
+
             <Link
               href="/feed"
               aria-label="피드"
               aria-current={isPathActive('/feed') ? 'page' : undefined}
-              className={getIconClass(isPathActive('/feed'))}
+              className={controlClassName}
             >
-              <Compass className="h-[25px] w-[25px]" />
+              <Compass
+                aria-hidden="true"
+                className={getBottomNavIconClassName(activeIndex === 1, tones[1] ?? 'dark')}
+                data-ink-tone={activeIndex === 1 ? 'brand' : tones[1]}
+                strokeWidth={2}
+              />
             </Link>
-          </div>
 
-          <Link
-            href={`/diary/new/${todayDate}`}
-            aria-label="오늘의 일기"
-            aria-current={isPathActive('/diary/new', false) ? 'page' : undefined}
-            className="absolute left-1/2 top-[6px] z-10 h-[58px] w-[58px] -translate-x-1/2 touch-manipulation overflow-hidden rounded-full shadow-[0_6px_12px_rgba(69,43,20,0.18)] transition-opacity hover:opacity-95 active:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-400 focus-visible:ring-offset-2 dark:focus-visible:ring-orange-300 dark:focus-visible:ring-offset-black"
-          >
-            <Image
-              src={characterImage}
-              alt=""
-              fill
-              sizes="58px"
-              className="scale-[1.26] object-cover"
-            />
-          </Link>
+            <Link
+              href={`/diary/new/${todayDate}`}
+              aria-label="오늘의 일기"
+              aria-current={isDiaryCreateActive ? 'page' : undefined}
+              className={controlClassName}
+            >
+              <SquarePen
+                aria-hidden="true"
+                className={getBottomNavIconClassName(
+                  activeIndex === 2,
+                  tones[2] ?? 'dark',
+                )}
+                data-ink-tone={activeIndex === 2 ? 'brand' : tones[2]}
+                strokeWidth={2}
+              />
+            </Link>
 
-          <div className="absolute right-0 top-[37.5px] grid h-11 w-[calc(50%_-_48px)] grid-cols-[25px_25px] justify-evenly">
             <Link
               href="/search"
               aria-label="검색"
               aria-current={isPathActive('/search') ? 'page' : undefined}
-              className={getIconClass(isPathActive('/search'))}
+              className={controlClassName}
             >
-              <Search className="h-[25px] w-[25px]" />
+              <Search
+                aria-hidden="true"
+                className={getBottomNavIconClassName(activeIndex === 3, tones[3] ?? 'dark')}
+                data-ink-tone={activeIndex === 3 ? 'brand' : tones[3]}
+                strokeWidth={2}
+              />
             </Link>
+
             <button
               type="button"
               aria-label="더보기"
               aria-expanded={isModalOpen}
               onClick={openMoreMenu}
-              className={`${getIconClass(isMoreActive)} cursor-pointer`}
+              className={`${controlClassName} cursor-pointer`}
             >
-              <Ellipsis className="h-[25px] w-[25px]" />
+              <Ellipsis
+                aria-hidden="true"
+                className={getBottomNavIconClassName(activeIndex === 4, tones[4] ?? 'dark')}
+                data-ink-tone={activeIndex === 4 ? 'brand' : tones[4]}
+                strokeWidth={2}
+              />
             </button>
-          </div>
-        </nav>
+          </nav>
+        </div>
       </footer>
       {isModalOpen && (
         <div
-          className="fixed inset-0 bg-black/40 z-40"
+          className="fixed inset-0 z-40 bg-black/40"
           onClick={closeModalSurface}
         >
           <div
-            className="absolute bottom-0 left-0 right-0 bg-white dark:bg-gray-800 rounded-t-2xl p-4 shadow-lg animate-slide-up"
+            className="absolute bottom-0 left-0 right-0 animate-slide-up rounded-t-2xl bg-white p-4 shadow-lg dark:bg-gray-800 motion-reduce:animate-none"
             onClick={e => e.stopPropagation()}
           >
             <nav className="flex flex-col space-y-2">
               <Link
                 href="/profile"
                 onClick={() => setIsModalOpen(false)}
-                className="flex items-center p-3 text-lg rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700"
+                className="flex items-center rounded-lg p-3 text-lg hover:bg-gray-100 dark:hover:bg-gray-700"
               >
-                <User className="w-6 h-6 mr-4" />
+                <User className="mr-4 h-6 w-6" />
                 <span>프로필</span>
               </Link>
               <Link
                 href="/settings"
                 onClick={() => setIsModalOpen(false)}
-                className="flex items-center p-3 text-lg rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700"
+                className="flex items-center rounded-lg p-3 text-lg hover:bg-gray-100 dark:hover:bg-gray-700"
               >
-                <Settings className="w-6 h-6 mr-4" />
+                <Settings className="mr-4 h-6 w-6" />
                 <span>설정</span>
               </Link>
               <button
                 onClick={openInquiryModal}
-                className="flex items-center p-3 text-lg rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 text-left w-full"
+                className="flex w-full items-center rounded-lg p-3 text-left text-lg hover:bg-gray-100 dark:hover:bg-gray-700"
               >
-                <HelpCircle className="w-6 h-6 mr-4" />
+                <HelpCircle className="mr-4 h-6 w-6" />
                 <span>피드백</span>
               </button>
               <button
                 onClick={handleLogout}
-                className="flex items-center p-3 text-lg rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 text-left w-full"
+                className="flex w-full items-center rounded-lg p-3 text-left text-lg hover:bg-gray-100 dark:hover:bg-gray-700"
               >
-                <LogOut className="w-6 h-6 mr-4" />
+                <LogOut className="mr-4 h-6 w-6" />
                 <span>로그아웃</span>
               </button>
             </nav>

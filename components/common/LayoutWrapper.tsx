@@ -63,16 +63,6 @@ const LayoutWrapper = ({ children }: { children: React.ReactNode }) => {
           height: 100vh;
           height: 100dvh; /* iOS Safari를 위한 동적 뷰포트 높이 */
         }
-        
-        .main-content-wrapper {
-          padding-bottom: calc(5.25rem + env(safe-area-inset-bottom));
-        }
-        
-        @media (min-width: 1280px) {
-          .main-content-wrapper {
-            padding-bottom: 0;
-          }
-        }
       `}</style>
       <div className="flex flex-col layout-container">
         {isLoggedIn && <FCMInitializer />}

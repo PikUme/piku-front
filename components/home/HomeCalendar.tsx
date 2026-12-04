@@ -219,7 +219,7 @@ const HomeCalendar = ({
 
   return (
     <div
-      className="flex flex-col h-full overflow-hidden"
+      className="flex flex-col h-full overflow-hidden pb-[calc(5.25rem_+_env(safe-area-inset-bottom))] xl:pb-0"
       ref={containerRef}
     >
       <div className="grid grid-cols-1 grid-rows-1 flex-1 min-h-0 overflow-hidden">

@@ -179,7 +179,7 @@ const DiaryEditForm = ({ diaryId }: DiaryEditFormProps) => {
         </button>
       </header>
 
-      <main className="flex flex-grow flex-col overflow-y-auto p-4 text-black dark:text-white">
+      <main className="flex flex-grow flex-col overflow-y-auto px-4 pt-4 pb-[calc(5.25rem_+_env(safe-area-inset-bottom))] text-black dark:text-white xl:pb-4">
         <section aria-labelledby="diary-edit-photos-title" className="pb-4">
           <div className="mb-3 flex items-center justify-between">
             <span className="text-xs text-gray-500">

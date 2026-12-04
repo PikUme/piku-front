@@ -658,7 +658,7 @@ const DiaryCreateForm = ({ date }: DiaryCreateFormProps) => {
             </button>
         </header>
 
-        <main className="flex flex-grow flex-col overflow-y-auto px-4 pb-4 pt-[4.5rem] text-black dark:text-white xl:p-4">
+        <main className="flex flex-grow flex-col overflow-y-auto px-4 pb-[calc(5.25rem_+_env(safe-area-inset-bottom))] pt-[4.5rem] text-black dark:text-white xl:p-4">
             <div className="flex items-center space-x-3 pb-2">
                 {/* 고정 버튼 영역 */}
                 <button
