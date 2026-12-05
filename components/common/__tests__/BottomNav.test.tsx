@@ -323,10 +323,12 @@ describe('BottomNav', () => {
       .querySelector('svg');
     expect(loginIcon).toHaveClass('h-6', 'w-6', 'text-neutral-950');
     expect(loginIcon).toHaveAttribute('stroke-width', '2');
+    expect(loginIcon?.querySelector('circle')).toBeInTheDocument();
   });
 
   it.each([
     ['/feed', '피드', '0'],
+    ['/login', '로그인', '1'],
     ['/search', '검색', '2'],
   ])('게스트 %s 경로는 %s를 선택한다', (pathname, label, index) => {
     pathnameState.value = pathname;
@@ -346,25 +348,25 @@ describe('BottomNav', () => {
     );
   });
 
-  it('게스트 로그인 Action은 로그인 경로에서도 상시 선택 렌즈를 표시하지 않는다', () => {
+  it('게스트 로그인 경로는 프로필 아이콘과 공통 선택 렌즈를 사용한다', () => {
     pathnameState.value = '/login';
 
     render(<GuestBottomNav />);
 
     const loginLink = screen.getByRole('link', { name: '로그인' });
-    expect(loginLink).toHaveAttribute(
-      'aria-current',
-      'page',
+    const icon = loginLink.querySelector('svg');
+    expect(loginLink).toHaveAttribute('aria-current', 'page');
+    expect(loginLink).toHaveAttribute('href', '/login');
+    expect(icon).toHaveClass('h-6', 'w-6', 'text-orange-500');
+    expect(icon).toHaveAttribute('data-ink-tone', 'brand');
+    expect(icon).toHaveAttribute('stroke-width', '2');
+    expect(screen.getByTestId('guest-bottom-nav-selection')).toHaveAttribute(
+      'data-active-index',
+      '1',
     );
-    expect(screen.queryByTestId('guest-bottom-nav-selection')).not.toBeInTheDocument();
-
-    const capsule = screen.getByTestId('guest-bottom-nav-surface');
-    const capsuleFrame = capsule.parentElement;
-    fireEvent.pointerDown(loginLink);
-    expect(capsule).toHaveAttribute('data-action-pressed', 'true');
-    expect(capsuleFrame).toHaveClass('h-16');
-
-    fireEvent.pointerCancel(loginLink);
-    expect(capsule).toHaveAttribute('data-action-pressed', 'false');
+    expect(screen.getByTestId('guest-bottom-nav-surface')).toHaveAttribute(
+      'data-action-pressed',
+      'false',
+    );
   });
 });

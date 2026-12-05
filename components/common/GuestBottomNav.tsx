@@ -1,11 +1,10 @@
 'use client';
 
-import { Compass, LogIn, Search } from 'lucide-react';
+import { Compass, Search, User } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import BottomNavSurface, {
   getBottomNavIconClassName,
-  useBottomNavActionPress,
   useAdaptiveBottomNavInk,
 } from './BottomNavSurface';
 
@@ -14,12 +13,18 @@ const controlClassName =
 
 const GuestBottomNav = () => {
   const pathname = usePathname();
-  const { isActionPressed, actionPressHandlers } = useBottomNavActionPress();
   const { navRef, tones } = useAdaptiveBottomNavInk<HTMLElement>(
     3,
     pathname,
   );
-  const activeIndex = pathname === '/feed' ? 0 : pathname === '/search' ? 2 : null;
+  const activeIndex =
+    pathname === '/feed'
+      ? 0
+      : pathname === '/login'
+        ? 1
+        : pathname === '/search'
+          ? 2
+          : null;
 
   return (
     <footer className="pointer-events-none fixed left-[50vw] bottom-0 z-20 h-[calc(84px_+_env(safe-area-inset-bottom))] w-[min(100vw,390px)] -translate-x-1/2 xl:hidden">
@@ -30,7 +35,7 @@ const GuestBottomNav = () => {
           testIdPrefix="guest-bottom-nav"
           itemCount={3}
           activeIndex={activeIndex}
-          isActionPressed={isActionPressed}
+          isActionPressed={false}
         />
 
         <nav
@@ -57,12 +62,11 @@ const GuestBottomNav = () => {
             aria-label="로그인"
             aria-current={pathname === '/login' ? 'page' : undefined}
             className={controlClassName}
-            {...actionPressHandlers}
           >
-            <LogIn
+            <User
               aria-hidden="true"
-              className={getBottomNavIconClassName(false, tones[1] ?? 'dark')}
-              data-ink-tone={tones[1]}
+              className={getBottomNavIconClassName(activeIndex === 1, tones[1] ?? 'dark')}
+              data-ink-tone={activeIndex === 1 ? 'brand' : tones[1]}
               strokeWidth={2}
             />
           </Link>
