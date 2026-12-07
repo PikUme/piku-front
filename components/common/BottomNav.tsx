@@ -13,17 +13,19 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import { useState, useEffect, useRef } from 'react';
-import { usePathname } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import { logout } from '@/lib/api/auth';
 import { useBodyScrollLock } from '@/hooks/useBodyScrollLock';
 import BottomNavSurface, {
   getBottomNavIconClassName,
   useAdaptiveBottomNavInk,
+  useBottomNavLensDrag,
 } from './BottomNavSurface';
+import type { BottomNavCursorRefractionRuntime } from './BottomNavSurface';
 import InquiryModal from './InquiryModal';
 
 const controlClassName =
-  'pointer-events-auto flex h-12 w-full touch-manipulation items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-400/70 dark:focus-visible:ring-orange-300/70';
+  'pointer-events-auto flex h-12 w-full [touch-action:pan-y_pinch-zoom] items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-400/70 dark:focus-visible:ring-orange-300/70';
 const BottomNav = () => {
   const today = new Date();
   const year = today.getFullYear();
@@ -34,6 +36,11 @@ const BottomNav = () => {
   const [isInquiryModalOpen, setIsInquiryModalOpen] = useState(false);
   const hasModalHistoryEntryRef = useRef(false);
   const pathname = usePathname();
+  const router = useRouter();
+  const surfaceRef = useRef<HTMLDivElement>(null);
+  const selectionRef = useRef<HTMLSpanElement>(null);
+  const refractionStrengthRef = useRef<((strength: number) => void) | null>(null);
+  const cursorRefractionRef = useRef<BottomNavCursorRefractionRuntime | null>(null);
   const { navRef, tones } = useAdaptiveBottomNavInk<HTMLElement>(
     5,
     pathname,
@@ -112,6 +119,25 @@ const BottomNav = () => {
             ? 3
             : null;
 
+  const { skipTravelIndexRef } = useBottomNavLensDrag({
+    navRef,
+    surfaceRef,
+    selectionRef,
+    refractionStrengthRef,
+    cursorRefractionRef,
+    activeIndex,
+    itemCount: 5,
+    onSelect: index => {
+      if (index === 4) {
+        openMoreMenu();
+        return;
+      }
+      const paths = ['/', '/feed', `/diary/new/${todayDate}`, '/search'];
+      const path = paths[index];
+      if (path && path !== pathname) router.push(path);
+    },
+  });
+
   return (
     <>
       <style jsx>{`
@@ -141,6 +167,13 @@ const BottomNav = () => {
             itemCount={5}
             activeIndex={activeIndex}
             isActionPressed={false}
+            navRef={navRef}
+            cursorDisabled={isModalOpen || isInquiryModalOpen}
+            cursorRefractionRef={cursorRefractionRef}
+            surfaceRef={surfaceRef}
+            selectionRef={selectionRef}
+            skipTravelIndexRef={skipTravelIndexRef}
+            refractionStrengthRef={refractionStrengthRef}
           />
           <nav
             ref={navRef}
@@ -149,6 +182,8 @@ const BottomNav = () => {
           >
             <Link
               href="/"
+              draggable={false}
+              data-bottom-nav-index={0}
               aria-label="홈"
               aria-current={isPathActive('/') ? 'page' : undefined}
               className={controlClassName}
@@ -163,6 +198,8 @@ const BottomNav = () => {
 
             <Link
               href="/feed"
+              draggable={false}
+              data-bottom-nav-index={1}
               aria-label="피드"
               aria-current={isPathActive('/feed') ? 'page' : undefined}
               className={controlClassName}
@@ -177,6 +214,8 @@ const BottomNav = () => {
 
             <Link
               href={`/diary/new/${todayDate}`}
+              draggable={false}
+              data-bottom-nav-index={2}
               aria-label="오늘의 일기"
               aria-current={isDiaryCreateActive ? 'page' : undefined}
               className={controlClassName}
@@ -194,6 +233,8 @@ const BottomNav = () => {
 
             <Link
               href="/search"
+              draggable={false}
+              data-bottom-nav-index={3}
               aria-label="검색"
               aria-current={isPathActive('/search') ? 'page' : undefined}
               className={controlClassName}
@@ -208,6 +249,8 @@ const BottomNav = () => {
 
             <button
               type="button"
+              draggable={false}
+              data-bottom-nav-index={4}
               aria-label="더보기"
               aria-expanded={isModalOpen}
               onClick={openMoreMenu}

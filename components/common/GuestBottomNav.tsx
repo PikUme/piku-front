@@ -2,17 +2,25 @@
 
 import { Compass, Search, User } from 'lucide-react';
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
+import { useRef } from 'react';
 import BottomNavSurface, {
   getBottomNavIconClassName,
   useAdaptiveBottomNavInk,
+  useBottomNavLensDrag,
 } from './BottomNavSurface';
+import type { BottomNavCursorRefractionRuntime } from './BottomNavSurface';
 
 const controlClassName =
-  'pointer-events-auto flex h-12 w-full touch-manipulation items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-400/70 dark:focus-visible:ring-orange-300/70';
+  'pointer-events-auto flex h-12 w-full [touch-action:pan-y_pinch-zoom] items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-400/70 dark:focus-visible:ring-orange-300/70';
 
 const GuestBottomNav = () => {
   const pathname = usePathname();
+  const router = useRouter();
+  const surfaceRef = useRef<HTMLDivElement>(null);
+  const selectionRef = useRef<HTMLSpanElement>(null);
+  const refractionStrengthRef = useRef<((strength: number) => void) | null>(null);
+  const cursorRefractionRef = useRef<BottomNavCursorRefractionRuntime | null>(null);
   const { navRef, tones } = useAdaptiveBottomNavInk<HTMLElement>(
     3,
     pathname,
@@ -25,6 +33,20 @@ const GuestBottomNav = () => {
         : pathname === '/search'
           ? 2
           : null;
+  const { skipTravelIndexRef } = useBottomNavLensDrag({
+    navRef,
+    surfaceRef,
+    selectionRef,
+    refractionStrengthRef,
+    cursorRefractionRef,
+    activeIndex,
+    itemCount: 3,
+    onSelect: index => {
+      const paths = ['/feed', '/login', '/search'];
+      const path = paths[index];
+      if (path && path !== pathname) router.push(path);
+    },
+  });
 
   return (
     <footer className="pointer-events-none fixed left-[50vw] bottom-0 z-20 h-[calc(84px_+_env(safe-area-inset-bottom))] w-[min(100vw,390px)] -translate-x-1/2 xl:hidden">
@@ -36,6 +58,13 @@ const GuestBottomNav = () => {
           itemCount={3}
           activeIndex={activeIndex}
           isActionPressed={false}
+          navRef={navRef}
+          cursorDisabled={false}
+          cursorRefractionRef={cursorRefractionRef}
+          surfaceRef={surfaceRef}
+          selectionRef={selectionRef}
+          skipTravelIndexRef={skipTravelIndexRef}
+          refractionStrengthRef={refractionStrengthRef}
         />
 
         <nav
@@ -45,6 +74,8 @@ const GuestBottomNav = () => {
         >
           <Link
             href="/feed"
+              draggable={false}
+              data-bottom-nav-index={0}
             aria-label="피드"
             aria-current={pathname === '/feed' ? 'page' : undefined}
             className={controlClassName}
@@ -59,6 +90,8 @@ const GuestBottomNav = () => {
 
           <Link
             href="/login"
+              draggable={false}
+              data-bottom-nav-index={1}
             aria-label="로그인"
             aria-current={pathname === '/login' ? 'page' : undefined}
             className={controlClassName}
@@ -73,6 +106,8 @@ const GuestBottomNav = () => {
 
           <Link
             href="/search"
+              draggable={false}
+              data-bottom-nav-index={2}
             aria-label="검색"
             aria-current={pathname === '/search' ? 'page' : undefined}
             className={controlClassName}
