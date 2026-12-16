@@ -1,8 +1,7 @@
 import api from '@/lib/api/api';
 import { AUTH_TOKEN_KEY } from '@/lib/constants';
 import generateUUID from '@/lib/utils/uuidGenerator';
-import { PwdResetRequest } from '@/types/auth';
-import { EmailVerificationRequest } from '@/types/auth';
+import type { Agreements, EmailVerificationRequest, PwdResetRequest } from '@/types/auth';
 import type {
   User,
   SignupVerificationSentResponse,
@@ -17,6 +16,7 @@ interface SignupData {
   nickname: string;
   character: string;
   emailVerificationToken: string;
+  agreements: Agreements;
 }
 
 export const signup = async (data: SignupData): Promise<MessageResponse> => {
