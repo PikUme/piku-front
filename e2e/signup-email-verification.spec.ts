@@ -11,7 +11,13 @@ const verified = {
 };
 const verificationSnapshotKey = 'pikume:signup-email-verification:v1';
 
-const mockAuthApi = async (page: Page, reservationUnavailable = false) => {
+type SignupMockMode = 'success' | 'agreement-errors-once' | 'delayed-success' | 'lost-response';
+
+const mockAuthApi = async (
+  page: Page,
+  reservationUnavailable = false,
+  signupMockMode: SignupMockMode = 'success',
+) => {
   const calls: { path: string; body: string | null; headers: Record<string, string> }[] = [];
   await page.context().route('**/api/**', async route => {
     const request = route.request();
@@ -19,7 +25,29 @@ const mockAuthApi = async (page: Page, reservationUnavailable = false) => {
     if (request.method() === 'POST') {
       calls.push({ path, body: request.postData(), headers: await request.allHeaders() });
     }
-    const body = path === '/api/diary'
+    const signupAttempt = calls.filter(call => call.path === '/api/auth/signup').length;
+    if (path === '/api/auth/signup' && signupMockMode === 'lost-response') {
+      await route.abort();
+      return;
+    }
+    if (path === '/api/auth/signup' && signupMockMode === 'delayed-success') {
+      await new Promise(resolve => setTimeout(resolve, 300));
+    }
+    const agreementError = path === '/api/auth/signup'
+      && signupMockMode === 'agreement-errors-once'
+      && signupAttempt === 1;
+    const body = agreementError
+      ? {
+          type: 'about:blank',
+          title: '동의 검증 오류',
+          status: 400,
+          detail: '필수 동의가 필요합니다.',
+          instance: path,
+          fieldErrors: {
+            'agreements.privacy': '개인정보 처리방침에 동의해주세요.',
+          },
+        }
+      : path === '/api/diary'
       ? { items: [], nextCursor: null, hasNext: false }
       : path === '/api/auth/signup/nickname-reservations' && reservationUnavailable
       ? {
@@ -39,8 +67,9 @@ const mockAuthApi = async (page: Page, reservationUnavailable = false) => {
             ? verified
             : { message: '회원가입이 완료되었습니다.' };
     await route.fulfill({
-      status: path === '/api/auth/signup' ? 201 : path === '/api/auth/signup/nickname-reservations' && reservationUnavailable ? 503 : 200,
-      contentType: 'application/json', body: JSON.stringify(body),
+      status: agreementError ? 400 : path === '/api/auth/signup' ? 201 : path === '/api/auth/signup/nickname-reservations' && reservationUnavailable ? 503 : 200,
+      contentType: agreementError ? 'application/problem+json' : 'application/json',
+      body: JSON.stringify(body),
     });
   });
   return calls;
@@ -57,16 +86,32 @@ const sendAndVerify = async (page: Page) => {
   await expect(page.getByText('이메일 인증 완료', { exact: true })).toHaveCount(0);
 };
 
+const fillSignupInputs = async (page: Page) => {
+  await page.getByPlaceholder('비밀번호를 입력해주세요').fill('password1!');
+  await page.getByPlaceholder('비밀번호를 다시 입력해주세요').fill('password1!');
+  await page.getByPlaceholder('닉네임을 입력해주세요').fill('브라우저테스터');
+};
+
 test('mock API로 이메일 인증 후 가입하고 토큰을 가입 요청에만 전달한다', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   const calls = await mockAuthApi(page);
   await page.goto('/signup');
   await sendAndVerify(page);
-  await page.getByPlaceholder('비밀번호를 입력해주세요').fill('password1!');
-  await page.getByPlaceholder('비밀번호를 다시 입력해주세요').fill('password1!');
-  await page.getByPlaceholder('닉네임을 입력해주세요').fill('브라우저테스터');
-  await page.getByLabel('모두 동의').check();
+  await fillSignupInputs(page);
   await page.getByAltText('캐릭터 CAT').click();
+
+  await page.getByLabel('이용약관 동의').check();
+  await expect(page.getByRole('button', { name: '회원 가입' })).toBeDisabled();
+  expect(calls.filter(call => call.path === '/api/auth/signup')).toHaveLength(0);
+  await page.getByLabel('모두 동의').check();
+  await page.getByLabel('개인정보 취급방침 동의').uncheck();
+  await expect(page.getByRole('button', { name: '회원 가입' })).toBeDisabled();
+  expect(calls.filter(call => call.path === '/api/auth/signup')).toHaveLength(0);
+  await page.getByRole('button', { name: '보기' }).nth(1).click();
+  await expect(page.getByRole('heading', { name: '개인정보 처리방침' })).toBeVisible();
+  await page.getByRole('button', { name: '동의', exact: true }).click();
+  await expect(page.getByLabel('개인정보 취급방침 동의')).toBeChecked();
+
   await page.getByRole('button', { name: '중복확인' }).click();
   await expect(page.getByText(/브라우저테스터 예약 중|예약은 선택사항입니다/)).toHaveCount(0);
   await expect(page.getByRole('button', { name: '중복확인' })).toHaveCount(0);
@@ -83,6 +128,7 @@ test('mock API로 이메일 인증 후 가입하고 토큰을 가입 요청에�
   expect(JSON.parse(signupCall!.body!)).toEqual({
     email: 'signup@example.test', password: 'password1!', nickname: '브라우저테스터',
     fixedCharacterId: 1, emailVerificationToken: verified.emailVerificationToken,
+    agreements: { terms: true, privacy: true },
   });
   expect(JSON.parse(reservationCall!.body!)).toEqual({
     email: 'signup@example.test',
@@ -97,11 +143,89 @@ test('mock API로 이메일 인증 후 가입하고 토큰을 가입 요청에�
   expect(await page.evaluate(key => sessionStorage.getItem(key), verificationSnapshotKey)).toBeNull();
 });
 
+test('좁은 웹에서 약관별 오류는 동의 단계로 돌아와 재동의 후 가입을 재시도한다', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  const calls = await mockAuthApi(page, false, 'agreement-errors-once');
+  await page.goto('/signup');
+  await sendAndVerify(page);
+  await fillSignupInputs(page);
+  await page.getByLabel('모두 동의').check();
+  await page.getByRole('button', { name: '중복확인' }).click();
+  await expect(page.getByRole('button', { name: '중복확인' })).toHaveCount(0);
+  await page.getByRole('button', { name: '다음' }).click();
+  await expect(page.getByRole('heading', { name: '캐릭터 선택' })).toBeVisible();
+  await page.getByAltText('캐릭터 CAT').click();
+  await page.getByRole('button', { name: '회원 가입' }).click();
+
+  const terms = page.getByLabel('이용약관 동의');
+  const privacy = page.getByLabel('개인정보 취급방침 동의');
+  await expect(terms).toBeVisible();
+  await expect(page.getByText('개인정보 처리방침에 동의해주세요.')).toHaveAttribute('role', 'alert');
+  await expect(terms).toBeChecked();
+  await expect(terms).toHaveAttribute('aria-invalid', 'false');
+  await expect(privacy).toHaveAttribute('aria-invalid', 'true');
+  await expect(privacy).not.toBeChecked();
+  await expect(page.getByRole('button', { name: '다음' })).toBeDisabled();
+  expect(calls.filter(call => call.path === '/api/auth/signup')).toHaveLength(1);
+  await expect(page.getByRole('button', { name: '중복확인' })).toHaveCount(0);
+  await expect(page.getByPlaceholder('비밀번호를 입력해주세요')).toHaveValue('password1!');
+  await expect(page.getByPlaceholder('닉네임을 입력해주세요')).toHaveValue('브라우저테스터');
+  expect(await page.evaluate(key => sessionStorage.getItem(key), verificationSnapshotKey))
+    .toContain(verified.emailVerificationToken);
+
+  await privacy.check();
+  await expect(page.getByRole('button', { name: '다음' })).toBeEnabled();
+  await page.getByRole('button', { name: '다음' }).click();
+  await page.getByRole('button', { name: '회원 가입' }).click();
+  await expect(page).toHaveURL(/\/login$/);
+
+  const signupCalls = calls.filter(call => call.path === '/api/auth/signup');
+  expect(signupCalls).toHaveLength(2);
+  expect(JSON.parse(signupCalls[0].body!).agreements).toEqual({ terms: true, privacy: true });
+  expect(JSON.parse(signupCalls[1].body!).agreements).toEqual({ terms: true, privacy: true });
+  expect(calls.filter(call => call.path === '/api/auth/verify-code')).toHaveLength(1);
+  expect(calls.filter(call => call.path === '/api/auth/signup/nickname-reservations')).toHaveLength(1);
+});
+
+test('가입 중 빠른 연속 탭은 한 요청만 만든다', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  const calls = await mockAuthApi(page, false, 'delayed-success');
+  await page.goto('/signup');
+  await sendAndVerify(page);
+  await fillSignupInputs(page);
+  await page.getByLabel('모두 동의').check();
+  await page.getByAltText('캐릭터 CAT').click();
+  await page.getByRole('button', { name: '회원 가입' }).dblclick();
+  await expect(page).toHaveURL(/\/login$/);
+  expect(calls.filter(call => call.path === '/api/auth/signup')).toHaveLength(1);
+});
+
+test('가입 응답 유실은 자동 재제출이나 화면 이동을 하지 않는다', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  const calls = await mockAuthApi(page, false, 'lost-response');
+  await page.goto('/signup');
+  await sendAndVerify(page);
+  await fillSignupInputs(page);
+  await page.getByLabel('모두 동의').check();
+  await page.getByAltText('캐릭터 CAT').click();
+  await page.getByRole('button', { name: '회원 가입' }).click();
+  await expect(page.getByText(/가입 결과를 확인하지 못했습니다/)).toBeVisible();
+  expect(calls.filter(call => call.path === '/api/auth/signup')).toHaveLength(1);
+  const retryRequest = await page.waitForRequest(
+    request => new URL(request.url()).pathname === '/api/auth/signup',
+    { timeout: 750 },
+  ).catch(() => null);
+  expect(retryRequest).toBeNull();
+  await expect(page).toHaveURL(/\/signup$/);
+  expect(calls.filter(call => call.path === '/api/auth/signup')).toHaveLength(1);
+});
+
 test('같은 가입 탭 새로고침을 반복해도 기존 토큰과 서버 만료 시각을 유지한다', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   const calls = await mockAuthApi(page);
   await page.goto('/signup');
   await sendAndVerify(page);
+  await page.getByLabel('모두 동의').check();
 
   const beforeReload = await page.evaluate(key => sessionStorage.getItem(key), verificationSnapshotKey);
   expect(JSON.parse(beforeReload!)).toEqual({
@@ -117,6 +241,9 @@ test('같은 가입 탭 새로고침을 반복해도 기존 토큰과 서버 만
   await page.reload();
   await expect(page.getByPlaceholder('이메일을 입력해주세요')).toHaveValue('signup@example.test');
   await expect(page.getByPlaceholder('인증코드를 입력하세요')).toHaveCount(0);
+  await expect(page.getByLabel('모두 동의')).not.toBeChecked();
+  await expect(page.getByLabel('이용약관 동의')).not.toBeChecked();
+  await expect(page.getByLabel('개인정보 취급방침 동의')).not.toBeChecked();
   expect(await page.evaluate(key => sessionStorage.getItem(key), verificationSnapshotKey)).toBe(beforeReload);
   expect(calls.filter(call =>
     call.path === '/api/auth/send-verification/sign-up' || call.path === '/api/auth/verify-code',
@@ -124,11 +251,10 @@ test('같은 가입 탭 새로고침을 반복해도 기존 토큰과 서버 만
 
   await page.reload();
   await expect(page.getByPlaceholder('이메일을 입력해주세요')).toHaveValue('signup@example.test');
+  await expect(page.getByLabel('모두 동의')).not.toBeChecked();
   expect(await page.evaluate(key => sessionStorage.getItem(key), verificationSnapshotKey)).toBe(beforeReload);
 
-  await page.getByPlaceholder('비밀번호를 입력해주세요').fill('password1!');
-  await page.getByPlaceholder('비밀번호를 다시 입력해주세요').fill('password1!');
-  await page.getByPlaceholder('닉네임을 입력해주세요').fill('브라우저테스터');
+  await fillSignupInputs(page);
   await page.getByLabel('모두 동의').check();
   await page.getByAltText('캐릭터 CAT').click();
   await page.getByRole('button', { name: '회원 가입' }).click();
@@ -144,6 +270,7 @@ test('모바일 가입 탭 새로고침 뒤에도 기존 인증을 사용한다'
   const calls = await mockAuthApi(page);
   await page.goto('/signup');
   await sendAndVerify(page);
+  await page.getByLabel('모두 동의').check();
 
   const beforeReload = await page.evaluate(key => sessionStorage.getItem(key), verificationSnapshotKey);
   const verificationPostCount = calls.filter(call =>
@@ -152,14 +279,13 @@ test('모바일 가입 탭 새로고침 뒤에도 기존 인증을 사용한다'
   await page.reload();
 
   await expect(page.getByPlaceholder('이메일을 입력해주세요')).toHaveValue('signup@example.test');
+  await expect(page.getByLabel('모두 동의')).not.toBeChecked();
   expect(await page.evaluate(key => sessionStorage.getItem(key), verificationSnapshotKey)).toBe(beforeReload);
   expect(calls.filter(call =>
     call.path === '/api/auth/send-verification/sign-up' || call.path === '/api/auth/verify-code',
   )).toHaveLength(verificationPostCount);
 
-  await page.getByPlaceholder('비밀번호를 입력해주세요').fill('password1!');
-  await page.getByPlaceholder('비밀번호를 다시 입력해주세요').fill('password1!');
-  await page.getByPlaceholder('닉네임을 입력해주세요').fill('브라우저테스터');
+  await fillSignupInputs(page);
   await page.getByLabel('모두 동의').check();
   await page.getByRole('button', { name: '다음' }).click();
   await expect(page.getByRole('heading', { name: '캐릭터 선택' })).toBeVisible();
@@ -268,9 +394,7 @@ test('모바일 예약 503은 이전 예약 확보를 단정하지 않고 성공
   const calls = await mockAuthApi(page, true);
   await page.goto('/signup');
   await sendAndVerify(page);
-  await page.getByPlaceholder('비밀번호를 입력해주세요').fill('password1!');
-  await page.getByPlaceholder('비밀번호를 다시 입력해주세요').fill('password1!');
-  await page.getByPlaceholder('닉네임을 입력해주세요').fill('브라우저테스터');
+  await fillSignupInputs(page);
   await page.getByLabel('모두 동의').check();
   await page.getByRole('button', { name: '중복확인' }).click();
 
