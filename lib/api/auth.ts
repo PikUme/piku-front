@@ -1,6 +1,6 @@
 import api from '@/lib/api/api';
 import {
-  getAuthSession, getDeviceId, newAuthSession,
+  clearSessionLogoutMark, getAuthSession, getDeviceId, markSessionLoggingOut, newAuthSession,
   sameSession, withAuthCookieLock, writeAuthSession,
 } from '@/lib/auth/sessionCoordinator';
 import { isRefreshRejected, refreshAccessTokenWhileLocked } from '@/lib/auth/tokenManager';
@@ -156,7 +156,7 @@ const getStoredLogoutUserId = (): string | undefined => {
 
 export const logout = (): Promise<void> => {
   const expected = getAuthSession();
-  if (expected.token) writeAuthSession({ ...expected, loggingOut: true });
+  if (expected.token) markSessionLoggingOut(expected);
   return withAuthCookieLock(async () => {
     const current = getAuthSession();
     if (!sameSession(expected, current)) return;
@@ -206,5 +206,5 @@ export const logout = (): Promise<void> => {
         window.location.href = '/login';
       }
     }
-  });
+  }).finally(() => clearSessionLogoutMark(expected));
 };

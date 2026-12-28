@@ -86,7 +86,7 @@ export const createSseSharedWorkerController = ({
   };
 
   const broadcast = (message: SseWorkerToTabMessage) => {
-    ports.forEach(({ port }) => postToPort(port, message));
+    ports.forEach(({ port, clientId }) => { if (clientId !== null) postToPort(port, message); });
   };
 
   const clearReconnectTimeout = () => {
@@ -110,11 +110,26 @@ export const createSseSharedWorkerController = ({
     }
   };
 
+  const adoptSession = (incoming?: AuthSession) => {
+    if (!incoming || !session ||
+        (incoming.id === session.id && incoming.revision === session.revision)) return;
+    const accountChanged = incoming.id !== session.id;
+    isRefreshingToken = false;
+    refreshPort = null;
+    clearRefreshTimeout();
+    clearReconnectTimeout();
+    closeEventSource();
+    if (accountChanged) {
+      unreadCount = null;
+      broadcast({ type: 'SET_UNREAD_COUNT', count: 0 });
+    }
+  };
+
   const hasConnectedPort = () =>
     Array.from(ports.values()).some(({ clientId }) => clientId !== null);
 
   const connect = () => {
-    if (!token || !serverUrl || !hasConnectedPort()) {
+    if (!token || !serverUrl || !hasConnectedPort() || isRefreshingToken) {
       return;
     }
 
@@ -132,12 +147,15 @@ export const createSseSharedWorkerController = ({
     });
     isFirstMessage = true;
 
+    const source = eventSource;
     eventSource.onopen = () => {
+      if (eventSource !== source) return;
       reconnectDelay = INITIAL_RECONNECT_DELAY;
       transportErrorCount = 0;
     };
 
     eventSource.onmessage = (event) => {
+      if (eventSource !== source) return;
       if (isFirstMessage) {
         const nextCount = parseInt(event.data, 10);
         if (!Number.isNaN(nextCount)) {
@@ -157,7 +175,6 @@ export const createSseSharedWorkerController = ({
       broadcast({ type: 'SET_UNREAD_COUNT', count: unreadCount });
     };
 
-    const source = eventSource;
     eventSource.onerror = (event) => {
       if (eventSource !== source) return;
       closeEventSource();
@@ -258,7 +275,7 @@ export const createSseSharedWorkerController = ({
           state.clientId = message.clientId;
         }
         if (!isOlderSession(message.session)) {
-          if (session && message.session && (session.id !== message.session.id || session.revision !== message.session.revision)) closeEventSource();
+          adoptSession(message.session);
           token = message.token;
           session = message.session;
           serverUrl = message.serverUrl;
@@ -270,7 +287,7 @@ export const createSseSharedWorkerController = ({
         break;
       case 'VISIBILITY_VISIBLE':
         if (message.token && !isOlderSession(message.session)) {
-          if (message.session && session && (session.id !== message.session.id || session.revision !== message.session.revision)) closeEventSource();
+          adoptSession(message.session);
           token = message.token;
           session = message.session ?? session;
         }
@@ -283,6 +300,7 @@ export const createSseSharedWorkerController = ({
         if (isOlderSession(message.session)) break;
         if (message.session && session && message.session.id === session.id &&
             message.session.revision === session.revision) break;
+        adoptSession(message.session);
         token = message.token;
         session = message.session ?? session;
         isRefreshingToken = false;

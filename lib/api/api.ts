@@ -3,6 +3,7 @@ import axios, { AxiosError, InternalAxiosRequestConfig } from 'axios';
 import { getServerURL } from '@/lib/utils/url';
 import { getAuthSession, sameSession, type AuthSession } from '@/lib/auth/sessionCoordinator';
 import { invalidateStaleDiaryIdentity } from '@/lib/auth/diaryAccountIdentity';
+import { safeAxiosError } from '@/lib/auth/safeAxiosError';
 import {
   getAccessToken,
   refreshAccessToken,
@@ -35,17 +36,7 @@ const applyRequestSession = (config: InternalAxiosRequestConfig, session: AuthSe
   else delete config.headers.Authorization;
 };
 
-const safeError = (error: AxiosError) => {
-  // 호출자가 오류를 직렬화해도 요청 헤더와 본문이 노출되지 않는다.
-  error.toJSON = () => ({ name: error.name, message: error.message, code: error.code, status: error.response?.status });
-  if (error.config) {
-    delete error.config.headers?.Authorization;
-    delete error.config.headers?.['Device-Id'];
-    delete error.config.headers?.Cookie;
-    error.config.data = undefined;
-  }
-  return error;
-};
+const safeError = safeAxiosError;
 
 export class DiaryAccountChangedError extends Error {
   constructor() {
@@ -199,6 +190,12 @@ const isStaleFreshRequest = (config?: InternalAxiosRequestConfig) => {
 
 api.interceptors.response.use(
   response => {
+    const current = getAuthSession();
+    const sentDiaryCreated = response.config.method?.toLowerCase() === 'post' &&
+      response.config.url === '/diary' && response.config.expectedUserId && response.status === 201;
+    // 로그아웃 전에 보낸 일반 요청은 화면의 인증 상태를 복원할 수 없다.
+    if (current.loggingOut && response.config.authSession && response.config.url !== '/auth/logout' && !sentDiaryCreated)
+      throw new axios.CanceledError();
     if (isStaleFreshRequest(response.config) ||
         (!response.config.expectedUserId && response.config.authSession &&
           !sameSession(requestSession(response.config)!, getAuthSession()))) throw new axios.CanceledError();

@@ -1,5 +1,7 @@
 import axios from 'axios';
 import { getServerURL } from '@/lib/utils/url';
+import { safeAxiosError } from './safeAxiosError';
+import type { AxiosError } from 'axios';
 import {
   AuthSessionChangedError, getAuthSession, getDeviceId, newAuthSession,
   sameSession, withAuthCookieLock, writeAuthSession, type AuthSession,
@@ -16,7 +18,7 @@ export const isRefreshRejected = (error: unknown) =>
 // 이 함수는 쿠키 잠금을 다시 획득하지 않는다. 호출자가 현재 세션을 확인한다.
 const clearCurrentSession = async (expected: AuthSession) => {
   const current = getAuthSession();
-  if (!sameSession(expected, current) || expected.revision !== current.revision || expected.token !== current.token) return;
+  if (current.loggingOut || !sameSession(expected, current) || expected.revision !== current.revision || expected.token !== current.token) return;
   writeAuthSession(newAuthSession(null));
   localStorage.removeItem('deviceId');
   const { default: useAuthStore } = await import('@/components/store/authStore');
@@ -34,8 +36,8 @@ export const refreshAccessTokenWhileLocked = async (expected: AuthSession, forLo
     const current = getAuthSession();
     if (!current.token || !sameSession(expected, current) || (current.loggingOut && !forLogout)) throw new AuthSessionChangedError();
     // 다른 탭에서 같은 세션을 이미 갱신했다면 쿠키를 다시 소비하지 않는다.
-    if (current.failureId && current.failureId !== expected.failureId) throw new Error('인증 갱신 결과를 확인할 수 없습니다.');
     if (current.revision !== expected.revision || current.token !== expected.token) return current.token;
+    if (current.failureId && current.failureId !== expected.failureId) throw new Error('인증 갱신 결과를 확인할 수 없습니다.');
     if (current.uncertain) {
       await clearCurrentSession(current);
       throw new Error('이전 인증 갱신 결과를 확인할 수 없습니다. 다시 로그인해 주세요.');
@@ -57,7 +59,8 @@ export const refreshAccessTokenWhileLocked = async (expected: AuthSession, forLo
     } catch (error) {
       if (!sameSession(current, getAuthSession())) throw error;
       if (isRefreshRejected(error)) {
-        await clearCurrentSession(current);
+        // 명시적 로그아웃이 대기 중이면 해당 경로가 초안과 이벤트까지 정리한다.
+        if (!getAuthSession().loggingOut) await clearCurrentSession(current);
       } else if (statusOf(error) && (statusOf(error) ?? 0) >= 500) {
         // 서버가 명시적으로 실패를 응답한 경우 저장은 롤백된다.
         writeAuthSession({ ...current, ...(getAuthSession().loggingOut ? { loggingOut: true } : {}), uncertain: false, failureId: newAuthSession(null).id });
@@ -66,7 +69,8 @@ export const refreshAccessTokenWhileLocked = async (expected: AuthSession, forLo
         writeAuthSession({ ...current, ...(getAuthSession().loggingOut ? { loggingOut: true } : {}), uncertain: true, failureId: newAuthSession(null).id });
       }
       // 네트워크 또는 잘못된 성공 응답은 결과를 알 수 없어 재전송을 막는다.
-      throw error;
+      throw error && typeof error === 'object' && ('config' in error || 'isAxiosError' in error)
+        ? safeAxiosError(error as AxiosError) : error;
     }
 };
 

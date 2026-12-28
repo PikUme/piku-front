@@ -2,6 +2,7 @@ import { AUTH_TOKEN_KEY } from '@/lib/constants';
 
 const SESSION_KEY = 'piku-auth-session-v1';
 const LOCK_NAME = 'piku-auth-cookie-v1';
+const LOGOUT_KEY = 'piku-auth-logout-v1:';
 
 export interface AuthSession {
   id: string;
@@ -31,19 +32,33 @@ export const getAuthSession = (): AuthSession => {
     try {
       const session = JSON.parse(raw) as AuthSession;
       if (typeof session.id === 'string' && Number.isSafeInteger(session.revision) &&
-          (typeof session.token === 'string' || session.token === null)) return session;
+          (typeof session.token === 'string' || session.token === null)) {
+        return { ...session, loggingOut: localStorage.getItem(LOGOUT_KEY + session.id) === '1' || undefined };
+      }
     } catch { /* 손상된 상태는 이전 토큰으로 복구하지 않는다. */ }
     return { id: 'invalid', revision: 0, token: null };
   }
-  return { id: 'legacy', revision: 0, token: localStorage.getItem(AUTH_TOKEN_KEY) };
+  return { id: 'legacy', revision: 0, token: localStorage.getItem(AUTH_TOKEN_KEY),
+    loggingOut: localStorage.getItem(LOGOUT_KEY + 'legacy') === '1' || undefined };
 };
+
+// 본체를 덮어쓰지 않는 세션별 표시다. 다른 탭의 새 로그인에는 영향을 주지 않는다.
+export const markSessionLoggingOut = (session: AuthSession) => {
+  localStorage.setItem(LOGOUT_KEY + session.id, '1');
+  window.dispatchEvent?.(new Event('piku-auth-session'));
+};
+
+export const clearSessionLogoutMark = (session: AuthSession) =>
+  localStorage.removeItem(LOGOUT_KEY + session.id);
 
 export const sameSession = (a: AuthSession, b: AuthSession) =>
   a.id === b.id && (a.id !== 'legacy' || a.token === b.token || b.revision > a.revision);
 
 export const writeAuthSession = (session: AuthSession) => {
   // 하나의 값을 세대와 토큰의 원자적인 기준으로 사용한다.
-  localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+  const { loggingOut, ...stored } = session;
+  if (loggingOut) localStorage.setItem(LOGOUT_KEY + session.id, '1');
+  localStorage.setItem(SESSION_KEY, JSON.stringify(stored));
   if (session.token) localStorage.setItem(AUTH_TOKEN_KEY, session.token);
   else localStorage.removeItem(AUTH_TOKEN_KEY);
   window.dispatchEvent?.(new Event('piku-auth-session'));

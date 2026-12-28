@@ -14,9 +14,12 @@ test('두 탭의 동시 401과 지연된 401은 같은 토큰 문자열이어도
   }, { user });
   let active = false;
   let rotations = 0;
-  let delayed = false;
+  const attempts = [0, 0], unauthorized = [0, 0], successes = [0, 0];
+  let bothArrived!: () => void;
+  const both = new Promise<void>(resolve => { bothArrived = resolve; });
   let release!: () => void;
   const held = new Promise<void>(resolve => { release = resolve; });
+  const second = await context.newPage();
   const cors = {
     'access-control-allow-origin': 'http://localhost:3000',
     'access-control-allow-credentials': 'true',
@@ -30,12 +33,19 @@ test('두 탭의 동시 401과 지연된 401은 같은 토큰 문자열이어도
     } else if (path === '/api/auth/reissue') {
       rotations++;
       await route.fulfill({ status: 200, headers: { ...cors, Authorization: 'Bearer same-token' }, json: {} });
-    } else if (active && path.startsWith('/api/relation') && !rotations) {
-      if (!delayed) {
-        delayed = true;
-        await held;
+    } else if (active && path === '/api/relation' && route.request().method() === 'GET') {
+      const tab = route.request().frame().page() === page ? 0 : 1;
+      attempts[tab]++;
+      if (attempts[tab] === 1) {
+        if (attempts[0] && attempts[1]) bothArrived();
+        await both;
+        if (tab === 1) await held;
+        unauthorized[tab]++;
+        await route.fulfill({ status: 401, headers: cors, json: {} });
+      } else {
+        successes[tab]++;
+        await route.fulfill({ status: 200, headers: cors, json: { content: [], last: true, totalElements: 0 } });
       }
-      await route.fulfill({ status: 401, headers: cors, json: {} });
     } else {
       const body = path === '/api/auth/me' ? { user }
         : path.endsWith('/requests') ? { content: [], last: true, totalElements: 0 }
@@ -43,7 +53,6 @@ test('두 탭의 동시 401과 지연된 401은 같은 토큰 문자열이어도
       await route.fulfill({ status: 200, headers: cors, json: body });
     }
   });
-  const second = await context.newPage();
   try {
     await page.goto('/feed');
     await second.goto('/feed');
@@ -56,6 +65,7 @@ test('두 탭의 동시 401과 지연된 401은 같은 토큰 문자열이어도
     ]);
     await expect.poll(() => rotations).toBe(1);
     release();
+    await expect.poll(() => successes).toEqual([1, 1]);
     await expect(page).toHaveURL(/\/friends$/);
     await expect(second).toHaveURL(/\/friends$/);
     await expect.poll(() => page.evaluate(() =>
@@ -63,8 +73,10 @@ test('두 탭의 동시 401과 지연된 401은 같은 토큰 문자열이어도
     )).toBe(1);
     await page.waitForTimeout(500);
     expect(rotations).toBe(1);
-    expect(delayed).toBe(true);
+    expect(unauthorized).toEqual([1, 1]);
+    expect(attempts).toEqual([2, 2]);
   } finally {
+    bothArrived();
     release();
     await second.close();
   }

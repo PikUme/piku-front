@@ -282,3 +282,39 @@ it('503 이후 최신 실패 세대를 전달하고 중복 갱신 성공으로 �
     vi.useRealTimers();
   }
 });
+
+it.each(['CONNECT', 'VISIBILITY_VISIBLE'] as const)('새 계정 %s 이후 이전 갱신 대기를 해제한다', mode => {
+  vi.useFakeTimers();
+  const sources: MockEventSource[] = [];
+  const controller = createSseSharedWorkerController({ createEventSource: (url, options) => {
+    const source = new MockEventSource(url, options);
+    sources.push(source);
+    return source;
+  } });
+  const a = new MockPort(), b = new MockPort();
+  const old = { id: 'a', generation: 1, revision: 0, token: 'a-token' };
+  const next = { id: 'b', generation: 2, revision: 0, token: 'b-token' };
+  try {
+    controller.connectPort(a); controller.connectPort(b);
+    a.receive({ type: 'CONNECT', clientId: 'a', token: 'a-token', serverUrl: '/api', session: old });
+    sources[0].onmessage?.({ data: '8' });
+    sources[0].onerror?.({ status: 401 });
+    if (mode === 'CONNECT') {
+      b.receive({ type: 'CONNECT', clientId: 'b', token: 'b-token', serverUrl: '/api', session: next });
+    } else {
+      b.receive({ type: 'CONNECT', clientId: 'b', token: 'a-token', serverUrl: '/api', session: old });
+      b.postMessage.mockClear();
+      b.receive({ type: 'VISIBILITY_VISIBLE', clientId: 'b', token: 'b-token', session: next });
+    }
+    sources[1].onopen?.();
+    a.receive({ type: 'TOKEN_REFRESHED', clientId: 'a', token: 'a-new', session: { ...old, revision: 1 } });
+    a.receive({ type: 'DISCONNECT', clientId: 'a' });
+    vi.advanceTimersByTime(15000);
+    expect(b.postMessage.mock.calls.filter(([m]) => m.type === 'REQUEST_TOKEN_REFRESH')).toHaveLength(0);
+    expect(b.postMessage).not.toHaveBeenCalledWith({ type: 'SET_UNREAD_COUNT', count: 8 });
+    expect(sources).toHaveLength(2);
+  } finally {
+    b.receive({ type: 'DISCONNECT', clientId: 'b' });
+    vi.useRealTimers();
+  }
+});
