@@ -11,12 +11,12 @@ vi.mock('axios', () => ({
 
 const mockPost = vi.mocked(axios.post);
 
-describe('tokenManager refreshAccessToken', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    localStorage.clear();
-  });
+beforeEach(() => {
+  vi.clearAllMocks();
+  localStorage.clear();
+});
 
+describe('tokenManager refreshAccessToken', () => {
   it('네트워크 오류로 재발급 요청이 실패하면 기존 토큰을 유지한다', async () => {
     const networkError = new Error('Network Error');
     localStorage.setItem(AUTH_TOKEN_KEY, 'existing-access-token');

@@ -61,11 +61,8 @@ export const refreshAccessTokenWhileLocked = async (expected: AuthSession, forLo
       if (isRefreshRejected(error)) {
         // 명시적 로그아웃이 대기 중이면 해당 경로가 초안과 이벤트까지 정리한다.
         if (!getAuthSession().loggingOut) await clearCurrentSession(current);
-      } else if (statusOf(error) === 503) {
-        // 서버의 명시적인 일시적 실패는 재시도할 수 있다.
-        writeAuthSession({ ...current, ...(getAuthSession().loggingOut ? { loggingOut: true } : {}), uncertain: false, failureId: newAuthSession(null).id });
       } else {
-        // 게이트웨이 오류를 포함해 결과를 알 수 없으면 구 쿠키를 재전송하지 않는다.
+        // 서버 오류도 쿠키 소비 여부를 알 수 없으므로 구 쿠키를 재전송하지 않는다.
         writeAuthSession({ ...current, ...(getAuthSession().loggingOut ? { loggingOut: true } : {}), uncertain: true, failureId: newAuthSession(null).id });
       }
       // 네트워크 또는 잘못된 성공 응답은 결과를 알 수 없어 재전송을 막는다.

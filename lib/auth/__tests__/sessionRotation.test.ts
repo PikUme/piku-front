@@ -52,17 +52,7 @@ describe('인증 세션 교체', () => {
     expect(location.href).toBe('/login');
   });
 
-  it('명시적 503은 세션을 유지하고 새 요청에서 다시 시도할 수 있다', async () => {
-    const post = vi.spyOn(axios, 'post')
-      .mockRejectedValueOnce({ response: { status: 503 } })
-      .mockResolvedValueOnce({ headers: { authorization: 'Bearer access-b' } });
-    await expect(refreshAccessToken()).rejects.toMatchObject({ response: { status: 503 } });
-    expect(getAuthSession().token).toBe('access-a');
-    await expect(refreshAccessToken()).resolves.toBe('access-b');
-    expect(post).toHaveBeenCalledTimes(2);
-  });
-
-  it.each([502, 504])('게이트웨이 %s 이후 대기 요청과 새 요청은 구 쿠키를 재전송하지 않는다', async status => {
+  it.each([500, 502, 503, 504])('서버 %s 이후 대기 요청과 복구 타이머는 구 쿠키를 재전송하지 않는다', async status => {
     const post = vi.spyOn(axios, 'post').mockRejectedValue({ response: { status } });
     const snapshot = getAuthSession();
     const attempts = await Promise.allSettled([
@@ -72,9 +62,23 @@ describe('인증 세션 교체', () => {
     expect(attempts.map(a => a.status)).toEqual(['rejected', 'rejected']);
     expect(getAuthSession()).toMatchObject({ token: 'access-a', uncertain: true });
     expect(post).toHaveBeenCalledTimes(1);
+    vi.useFakeTimers();
+    try {
+      const timer = new Promise<void>(resolve => {
+        setTimeout(() => { void refreshAccessToken(snapshot).catch(() => {}).finally(resolve); }, 5000);
+      });
+      await vi.advanceTimersByTimeAsync(5000);
+      await timer;
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(getAuthSession()).toMatchObject({ token: 'access-a', uncertain: true });
+    expect(post).toHaveBeenCalledTimes(1);
     const location = { href: '' };
     vi.stubGlobal('window', { localStorage, location, dispatchEvent: vi.fn() });
-    await expect(refreshAccessToken()).rejects.toThrow();
+    const adapter = vi.fn(async config => { throw { config, response: { status: 401 } }; });
+    await expect(api.get('/auth/me', { adapter })).rejects.toThrow();
+    expect(adapter).toHaveBeenCalledTimes(1);
     expect(post).toHaveBeenCalledTimes(1);
     expect(getAuthSession().token).toBeNull();
     expect(location.href).toBe('/login');
