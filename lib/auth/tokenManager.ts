@@ -14,6 +14,7 @@ import { AUTH_TOKEN_KEY } from '@/lib/constants';
 
 // 현재 진행 중인 리프레시 Promise (싱글턴 패턴)
 let refreshPromise: Promise<string> | null = null;
+let refreshTokenSnapshot: string | null = null;
 
 const getResponseStatus = (error: unknown): number | undefined => {
   if (typeof error !== 'object' || error === null || !('response' in error)) {
@@ -44,10 +45,15 @@ export const getAccessToken = (): string | null => {
  */
 export const refreshAccessToken = (): Promise<string> => {
   // 이미 리프레시 진행 중이면 같은 Promise 반환
+  const tokenAtStart = getAccessToken();
   if (refreshPromise) {
+    if (refreshTokenSnapshot !== tokenAtStart) {
+      return Promise.reject(new Error('인증 계정이 변경되었습니다.'));
+    }
     return refreshPromise;
   }
 
+  refreshTokenSnapshot = tokenAtStart;
   refreshPromise = (async () => {
     try {
       const response = await axios.post(
@@ -62,16 +68,20 @@ export const refreshAccessToken = (): Promise<string> => {
       }
 
       const newAccessToken = authHeader.slice(7);
+      if (!newAccessToken || getAccessToken() !== tokenAtStart) {
+        throw new Error('인증 계정이 변경되었습니다.');
+      }
       localStorage.setItem(AUTH_TOKEN_KEY, newAccessToken);
 
       return newAccessToken;
     } catch (error) {
-      if (isAuthFailureStatus(getResponseStatus(error))) {
+      if (isAuthFailureStatus(getResponseStatus(error)) && getAccessToken() === tokenAtStart) {
         await handleAuthFailure();
       }
       throw error;
     } finally {
       refreshPromise = null;
+      refreshTokenSnapshot = null;
     }
   })();
 

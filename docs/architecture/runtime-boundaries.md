@@ -63,3 +63,9 @@
 - `docs/architecture/sse-runtime.md`
 - `docs/frontend/runtime-contracts.md`
 - `docs/frontend/testing-and-verification.md`
+
+## 새 일기 초안의 브라우저 경계
+
+- 초안은 계정·날짜별 localStorage에만 보관하며 사진은 저장하지 않는다. 명시적 로그아웃 시 해당 계정의 초안을 정리한다.
+- 초안 복원과 작성 여부 확인은 `Cache-Control: no-store`를 지정한 본인 조회와 월별 조회를 사용한다. PWA는 해당 요청을 NetworkOnly로 처리한다. 일반 달력 조회의 캐시 정책은 유지한다.
+- 일기 등록과 AI 생성은 실제 전송 토큰으로 본인을 확인한다. 토큰 재발급 후에도 계정을 다시 확인한다.

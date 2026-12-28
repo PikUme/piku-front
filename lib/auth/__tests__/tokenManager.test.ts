@@ -37,3 +37,14 @@ describe('tokenManager refreshAccessToken', () => {
     expect(localStorage.getItem(AUTH_TOKEN_KEY)).toBe('existing-access-token');
   });
 });
+
+it('재발급 중 계정이 바뀌면 새 토큰을 덮어쓰지 않는다', async () => {
+  localStorage.setItem(AUTH_TOKEN_KEY, 'token-a');
+  let resolveRefresh!: (value: unknown) => void;
+  mockPost.mockReturnValueOnce(new Promise(resolve => { resolveRefresh = resolve; }));
+  const refreshing = refreshAccessToken();
+  localStorage.setItem(AUTH_TOKEN_KEY, 'token-b');
+  resolveRefresh({ headers: { authorization: 'Bearer token-a2' } });
+  await expect(refreshing).rejects.toThrow('인증 계정');
+  expect(localStorage.getItem(AUTH_TOKEN_KEY)).toBe('token-b');
+});

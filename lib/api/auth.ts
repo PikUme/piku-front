@@ -1,5 +1,7 @@
 import api from '@/lib/api/api';
 import { AUTH_TOKEN_KEY } from '@/lib/constants';
+import useAuthStore from '@/components/store/authStore';
+import { clearDiaryDraftsForUser } from '@/lib/utils/diaryDraft';
 import generateUUID from '@/lib/utils/uuidGenerator';
 import { PwdResetRequest } from '@/types/auth';
 import { EmailVerificationRequest } from '@/types/auth';
@@ -105,20 +107,82 @@ export const login = async (data: LoginData) => {
   return response;
 };
 
-export const getCurrentUser = async (): Promise<User> => {
-  const response = await api.get('/auth/me');
+export const getCurrentUser = async (options?: { fresh?: boolean; signal?: AbortSignal }): Promise<User> => {
+  const response = options?.fresh || options?.signal
+    ? await api.get('/auth/me', {
+        ...(options.fresh ? { headers: { 'Cache-Control': 'no-cache, no-store' }, guardFreshAuth: true } : {}),
+        ...(options.signal ? { signal: options.signal } : {}),
+      })
+    : await api.get('/auth/me');
+  if (options?.fresh && (response.status !== 200 || typeof response.data?.user?.id !== 'string' ||
+      !response.data.user.id.trim())) {
+    throw new Error('인증 계정을 확인할 수 없습니다.');
+  }
   return response.data.user;
 };
 
+// 탭의 메모리 상태는 다른 탭의 로그인으로 오래된 값이 될 수 있다.
+const getStoredLogoutUserId = (): string | undefined => {
+  try {
+    const token = localStorage.getItem(AUTH_TOKEN_KEY);
+    if (!token?.trim()) return undefined;
+    const stored = JSON.parse(localStorage.getItem('auth-storage') ?? 'null') as {
+      state?: { isLoggedIn?: unknown; user?: { id?: unknown } };
+    } | null;
+    const id = stored?.state?.user?.id;
+    if (stored?.state?.isLoggedIn !== true || typeof id !== 'string' || !id.trim() ||
+        localStorage.getItem(AUTH_TOKEN_KEY) !== token) return undefined;
+    return id;
+  } catch {
+    return undefined;
+  }
+};
+
 export const logout = async (): Promise<void> => {
+  // 저장된 현재 세션의 계정만 정리한다. 확인할 수 없으면 초안을 보존한다.
+  const userId = getStoredLogoutUserId();
+  const screenUserId = useAuthStore.getState().user?.id;
+  if (userId) {
+    try {
+      // 서버 응답을 기다리는 동안 다른 탭이 다시 저장하지 못하게 한다.
+      if (getStoredLogoutUserId() === userId) localStorage.removeItem('auth-storage');
+    } catch {
+      // 저장소 오류가 로그아웃을 막지 않는다.
+    }
+    try {
+      clearDiaryDraftsForUser(userId);
+    } catch {
+      // 저장소 오류가 로그아웃을 막지 않는다.
+    }
+  }
+  // 다른 탭에서 계정이 바뀌었어도 현재 화면의 이탈 경고를 해제한다.
+  for (const id of new Set([userId, screenUserId])) {
+    if (typeof id === 'string' && id.trim()) {
+      window.dispatchEvent(new CustomEvent('diary-drafts-logout', { detail: { userId: id } }));
+    }
+  }
   try {
     localStorage.removeItem('deviceId');
-    await api.post('/auth/logout');
-  } catch (error) {
-    console.error('Logout failed:', error);
-    // 서버 로그아웃에 실패하더라도 클라이언트 측 로그아웃은 진행되어야 하므로 에러를 다시 throw하지 않습니다.
+    const token = localStorage.getItem(AUTH_TOKEN_KEY);
+    await api.post('/auth/logout', undefined, {
+      guardFreshAuth: true,
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+  } catch {
+    // 서버 로그아웃 실패 시에도 로컬 로그아웃을 진행한다.
   } finally {
-    localStorage.removeItem(AUTH_TOKEN_KEY);
-    window.location.href = '/login';
+    const currentUserId = getStoredLogoutUserId();
+    if (!currentUserId || currentUserId === userId) {
+      if (userId) {
+        try {
+          clearDiaryDraftsForUser(userId);
+        } catch {
+          // 저장소 오류가 로그아웃을 막지 않는다.
+        }
+      }
+      if (currentUserId === userId && userId) localStorage.removeItem('auth-storage');
+      localStorage.removeItem(AUTH_TOKEN_KEY);
+      window.location.href = '/login';
+    }
   }
 };
