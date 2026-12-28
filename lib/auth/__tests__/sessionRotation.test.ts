@@ -62,6 +62,24 @@ describe('인증 세션 교체', () => {
     expect(post).toHaveBeenCalledTimes(2);
   });
 
+  it.each([502, 504])('게이트웨이 %s 이후 대기 요청과 새 요청은 구 쿠키를 재전송하지 않는다', async status => {
+    const post = vi.spyOn(axios, 'post').mockRejectedValue({ response: { status } });
+    const snapshot = getAuthSession();
+    const attempts = await Promise.allSettled([
+      withAuthCookieLock(() => refreshAccessTokenWhileLocked(snapshot)),
+      withAuthCookieLock(() => refreshAccessTokenWhileLocked(snapshot)),
+    ]);
+    expect(attempts.map(a => a.status)).toEqual(['rejected', 'rejected']);
+    expect(getAuthSession()).toMatchObject({ token: 'access-a', uncertain: true });
+    expect(post).toHaveBeenCalledTimes(1);
+    const location = { href: '' };
+    vi.stubGlobal('window', { localStorage, location, dispatchEvent: vi.fn() });
+    await expect(refreshAccessToken()).rejects.toThrow();
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(getAuthSession().token).toBeNull();
+    expect(location.href).toBe('/login');
+  });
+
   it('지연된 401은 같은 토큰 문자열의 새 세대를 한 번만 사용한다', async () => {
     const post = vi.spyOn(axios, 'post').mockResolvedValue({ headers: { authorization: 'Bearer access-a' } });
     let finish!: () => void;
