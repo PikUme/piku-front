@@ -1,6 +1,7 @@
 import axios, { type AxiosAdapter, type InternalAxiosRequestConfig } from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AUTH_TOKEN_KEY } from '@/lib/constants';
+import { newAuthSession, writeAuthSession } from '@/lib/auth/sessionCoordinator';
 import api, { isDiaryAccountChangedError } from '../api';
 import { logout } from '../auth';
 import useAuthStore from '@/components/store/authStore';
@@ -31,7 +32,7 @@ describe('작성 요청 계정 확인', () => {
     const adapter = vi.fn(async (config: InternalAxiosRequestConfig) => success(config));
     await expect(api.post('/diary', { content: '본문' }, {
       expectedUserId: 'a', adapter,
-    })).rejects.toThrow('인증 계정');
+    })).rejects.toMatchObject({ code: 'ERR_CANCELED' });
     expect(adapter).not.toHaveBeenCalled();
   });
 
@@ -251,7 +252,7 @@ describe('로그아웃 중 요청 경합', () => {
   });
 
   const startAccount = (id: string) => {
-    localStorage.setItem(AUTH_TOKEN_KEY, `token-${id}`);
+    writeAuthSession(newAuthSession(`token-${id}`));
     useAuthStore.getState().login({ id, email: `${id}@example.com`, nickname: id, avatar: '' });
   };
 

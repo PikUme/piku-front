@@ -1,5 +1,9 @@
 import api from '@/lib/api/api';
-import { AUTH_TOKEN_KEY } from '@/lib/constants';
+import {
+  getAuthSession, getDeviceId, newAuthSession,
+  sameSession, withAuthCookieLock, writeAuthSession,
+} from '@/lib/auth/sessionCoordinator';
+import { isRefreshRejected, refreshAccessTokenWhileLocked } from '@/lib/auth/tokenManager';
 import useAuthStore from '@/components/store/authStore';
 import { clearDiaryDraftsForUser } from '@/lib/utils/diaryDraft';
 import generateUUID from '@/lib/utils/uuidGenerator';
@@ -92,20 +96,32 @@ interface LoginData {
   password: string;
 }
 
-export const login = async (data: LoginData) => {
-  let deviceId = localStorage.getItem('deviceId');
+export const login = (data: LoginData) => withAuthCookieLock(async () => {
+  let deviceId = getDeviceId();
   if (!deviceId) {
-      deviceId = generateUUID(); // 브라우저 지원
-      localStorage.setItem('deviceId', deviceId);
+    deviceId = generateUUID();
+    localStorage.setItem('deviceId', deviceId);
   }
-
-  const response = await api.post('/auth/login', data, {
-    headers: {
-      'Device-Id': deviceId,
-    },
-  });
+  const previous = getAuthSession();
+  if (previous.token) writeAuthSession({ ...previous, uncertain: true });
+  let response;
+  try {
+    response = await api.post('/auth/login', data, {
+      headers: { 'Device-Id': deviceId },
+      skipAuthRefresh: true,
+    });
+  } catch (error) {
+    const status = (error as { response?: { status?: number } }).response?.status;
+    if (previous.token && status && status < 500) writeAuthSession(previous);
+    throw error;
+  }
+  const header = response.headers['authorization'];
+  const token = typeof header === 'string' && header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+  if (!token || !response.data?.user) throw new Error('인증 정보가 올바르지 않습니다.');
+  writeAuthSession(newAuthSession(token));
+  useAuthStore.getState().login(response.data.user);
   return response;
-};
+});
 
 export const getCurrentUser = async (options?: { fresh?: boolean; signal?: AbortSignal }): Promise<User> => {
   const response = options?.fresh || options?.signal
@@ -124,65 +140,71 @@ export const getCurrentUser = async (options?: { fresh?: boolean; signal?: Abort
 // 탭의 메모리 상태는 다른 탭의 로그인으로 오래된 값이 될 수 있다.
 const getStoredLogoutUserId = (): string | undefined => {
   try {
-    const token = localStorage.getItem(AUTH_TOKEN_KEY);
+    const token = getAuthSession().token;
     if (!token?.trim()) return undefined;
     const stored = JSON.parse(localStorage.getItem('auth-storage') ?? 'null') as {
       state?: { isLoggedIn?: unknown; user?: { id?: unknown } };
     } | null;
     const id = stored?.state?.user?.id;
     if (stored?.state?.isLoggedIn !== true || typeof id !== 'string' || !id.trim() ||
-        localStorage.getItem(AUTH_TOKEN_KEY) !== token) return undefined;
+        getAuthSession().token !== token) return undefined;
     return id;
   } catch {
     return undefined;
   }
 };
 
-export const logout = async (): Promise<void> => {
-  // 저장된 현재 세션의 계정만 정리한다. 확인할 수 없으면 초안을 보존한다.
-  const userId = getStoredLogoutUserId();
-  const screenUserId = useAuthStore.getState().user?.id;
-  if (userId) {
-    try {
-      // 서버 응답을 기다리는 동안 다른 탭이 다시 저장하지 못하게 한다.
-      if (getStoredLogoutUserId() === userId) localStorage.removeItem('auth-storage');
-    } catch {
-      // 저장소 오류가 로그아웃을 막지 않는다.
+export const logout = (): Promise<void> => {
+  const expected = getAuthSession();
+  if (expected.token) writeAuthSession({ ...expected, loggingOut: true });
+  return withAuthCookieLock(async () => {
+    const current = getAuthSession();
+    if (!sameSession(expected, current)) return;
+    // 저장된 현재 세션의 계정만 정리한다. 확인할 수 없으면 초안을 보존한다.
+    const userId = getStoredLogoutUserId();
+    const screenUserId = useAuthStore.getState().user?.id;
+    writeAuthSession({ ...current, loggingOut: true });
+    if (userId) {
+      try {
+        if (getStoredLogoutUserId() === userId) localStorage.removeItem('auth-storage');
+      } catch { /* 저장소 오류는 로그아웃을 막지 않는다. */ }
+      try { clearDiaryDraftsForUser(userId); } catch { /* 동일 */ }
     }
-    try {
-      clearDiaryDraftsForUser(userId);
-    } catch {
-      // 저장소 오류가 로그아웃을 막지 않는다.
-    }
-  }
-  // 다른 탭에서 계정이 바뀌었어도 현재 화면의 이탈 경고를 해제한다.
-  for (const id of new Set([userId, screenUserId])) {
-    if (typeof id === 'string' && id.trim()) {
-      window.dispatchEvent(new CustomEvent('diary-drafts-logout', { detail: { userId: id } }));
-    }
-  }
-  try {
-    localStorage.removeItem('deviceId');
-    const token = localStorage.getItem(AUTH_TOKEN_KEY);
-    await api.post('/auth/logout', undefined, {
-      guardFreshAuth: true,
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-    });
-  } catch {
-    // 서버 로그아웃 실패 시에도 로컬 로그아웃을 진행한다.
-  } finally {
-    const currentUserId = getStoredLogoutUserId();
-    if (!currentUserId || currentUserId === userId) {
-      if (userId) {
-        try {
-          clearDiaryDraftsForUser(userId);
-        } catch {
-          // 저장소 오류가 로그아웃을 막지 않는다.
-        }
+    for (const id of new Set([userId, screenUserId])) {
+      if (typeof id === 'string' && id.trim()) {
+        window.dispatchEvent(new CustomEvent('diary-drafts-logout', { detail: { userId: id } }));
       }
-      if (currentUserId === userId && userId) localStorage.removeItem('auth-storage');
-      localStorage.removeItem(AUTH_TOKEN_KEY);
-      window.location.href = '/login';
     }
-  }
+    const deviceId = getDeviceId();
+    const sendLogout = (token: string | null) => api.post('/auth/logout', undefined, {
+      guardFreshAuth: true,
+      skipAuthRefresh: true,
+      headers: {
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(deviceId ? { 'Device-Id': deviceId } : {}),
+      },
+    });
+    try {
+      try {
+        await sendLogout(current.token);
+      } catch (error) {
+        if (!current.token || !isRefreshRejected(error) || !sameSession(current, getAuthSession())) throw error;
+        // 잠금 안에서 한 번 갱신하고 같은 기기의 로그아웃을 재시도한다.
+        const refreshed = await refreshAccessTokenWhileLocked(current, true);
+        await sendLogout(refreshed);
+      }
+    } catch {
+      // 서버 로그아웃 실패에도 로컬 세션은 종료한다.
+    } finally {
+      if (sameSession(current, getAuthSession())) {
+        if (userId) {
+          try { clearDiaryDraftsForUser(userId); } catch { /* 동일 */ }
+        }
+        writeAuthSession(newAuthSession(null));
+        localStorage.removeItem('deviceId');
+        useAuthStore.getState().logout();
+        window.location.href = '/login';
+      }
+    }
+  });
 };

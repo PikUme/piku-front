@@ -252,3 +252,33 @@ describe('createSseSharedWorkerController', () => {
     });
   });
 });
+
+it('503 이후 최신 실패 세대를 전달하고 중복 갱신 성공으로 재연결하지 않는다', () => {
+  vi.useFakeTimers();
+  const sources: MockEventSource[] = [];
+  const controller = createSseSharedWorkerController({ createEventSource: (url, options) => {
+    const source = new MockEventSource(url, options);
+    sources.push(source);
+    return source;
+  } });
+  const port = new MockPort();
+  controller.connectPort(port);
+  const initial = { id: 'session', generation: 1, revision: 0, token: 'access' };
+  const failed = { ...initial, failureId: 'failure' };
+  const renewed = { ...initial, revision: 1, token: 'new' };
+  try {
+    port.receive({ type: 'CONNECT', clientId: 'tab', token: 'access', serverUrl: '/api', session: initial });
+    sources[0].onerror?.({ status: 401 });
+    port.receive({ type: 'TOKEN_REFRESH_FAILED', clientId: 'tab', hasAccessToken: true, session: failed });
+    vi.advanceTimersByTime(3000);
+    sources[1].onerror?.({ status: 401 });
+    expect(port.postMessage).toHaveBeenLastCalledWith({ type: 'REQUEST_TOKEN_REFRESH', session: failed });
+    port.receive({ type: 'TOKEN_REFRESHED', clientId: 'tab', token: 'new', session: renewed });
+    const count = sources.length;
+    port.receive({ type: 'TOKEN_REFRESHED', clientId: 'tab', token: 'new', session: renewed });
+    expect(sources).toHaveLength(count);
+  } finally {
+    port.receive({ type: 'DISCONNECT', clientId: 'tab' });
+    vi.useRealTimers();
+  }
+});

@@ -1,5 +1,5 @@
 import useAuthStore from '@/components/store/authStore';
-import { AUTH_TOKEN_KEY } from '@/lib/constants';
+import { getAuthSession } from '@/lib/auth/sessionCoordinator';
 
 /**
  * 본인 조회로 확인한 계정과 저장된 인증 사용자가 다르면 이전 사용자 상태를 폐기한다.
@@ -8,13 +8,13 @@ import { AUTH_TOKEN_KEY } from '@/lib/constants';
 export const invalidateStaleDiaryIdentity = (actualUserId: string, token: string) => {
   if (typeof window === 'undefined' || !actualUserId || !token) return;
   try {
-    if (localStorage.getItem(AUTH_TOKEN_KEY) !== token) return;
+    if (getAuthSession().token !== token) return;
     const raw = localStorage.getItem('auth-storage');
     if (!raw) return;
     const stored = JSON.parse(raw) as { state?: { user?: { id?: unknown } } } | null;
     const storedId = stored?.state?.user?.id;
     if (typeof storedId !== 'string' || !storedId.trim() || storedId === actualUserId) return;
-    if (localStorage.getItem(AUTH_TOKEN_KEY) !== token) return;
+    if (getAuthSession().token !== token) return;
 
     // 다른 탭도 오래된 사용자 상태를 더 이상 사용하지 않도록 한다.
     localStorage.removeItem('auth-storage');

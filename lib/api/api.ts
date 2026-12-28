@@ -1,6 +1,7 @@
 // api.ts
 import axios, { AxiosError, InternalAxiosRequestConfig } from 'axios';
 import { getServerURL } from '@/lib/utils/url';
+import { getAuthSession, sameSession, type AuthSession } from '@/lib/auth/sessionCoordinator';
 import { invalidateStaleDiaryIdentity } from '@/lib/auth/diaryAccountIdentity';
 import {
   getAccessToken,
@@ -14,8 +15,37 @@ declare module 'axios' {
     expectedUserId?: string;
     guardFreshAuth?: boolean;
     requireStoredDiaryUser?: boolean;
+    authSession?: Omit<AuthSession, 'token'>;
+    skipAuthRefresh?: boolean;
   }
 }
+
+// Axios 설정에는 토큰 원문을 저장하지 않는다.
+const requestSession = (config?: InternalAxiosRequestConfig): AuthSession | undefined => {
+  if (!config?.authSession) return undefined;
+  const authorization = config.headers?.Authorization;
+  return { ...config.authSession, token: typeof authorization === 'string' && authorization.startsWith('Bearer ')
+    ? authorization.slice(7) : null };
+};
+
+const applyRequestSession = (config: InternalAxiosRequestConfig, session: AuthSession) => {
+  const { token, ...stamp } = session;
+  config.authSession = stamp;
+  if (token) config.headers.Authorization = `Bearer ${token}`;
+  else delete config.headers.Authorization;
+};
+
+const safeError = (error: AxiosError) => {
+  // 호출자가 오류를 직렬화해도 요청 헤더와 본문이 노출되지 않는다.
+  error.toJSON = () => ({ name: error.name, message: error.message, code: error.code, status: error.response?.status });
+  if (error.config) {
+    delete error.config.headers?.Authorization;
+    delete error.config.headers?.['Device-Id'];
+    delete error.config.headers?.Cookie;
+    error.config.data = undefined;
+  }
+  return error;
+};
 
 export class DiaryAccountChangedError extends Error {
   constructor() {
@@ -42,6 +72,7 @@ const storedDiaryUserId = (): string | undefined => {
 };
 
 const diarySessionEnded = (config: { expectedUserId?: string; requireStoredDiaryUser?: boolean }) => {
+  if (getAuthSession().loggingOut) return true;
   if (!config.expectedUserId) return false;
   const storedId = storedDiaryUserId();
   return storedId ? storedId !== config.expectedUserId : config.requireStoredDiaryUser === true;
@@ -56,14 +87,22 @@ const verifyRequestAccount = async (
   if (!token || typeof expectedUserId !== 'string' || !expectedUserId.trim()) {
     throw accountUnavailableError();
   }
+  const expected = requestSession(config);
   try {
     const response = await axios.get(`${getServerURL()}/auth/me`, {
       withCredentials: true,
       headers: { Authorization: `Bearer ${token}`, 'Cache-Control': 'no-cache, no-store' },
     });
-    if (response.status !== 200 || getAccessToken() !== token) {
+    const current = getAuthSession();
+    if (expected && !sameSession(expected, current)) throw new axios.CanceledError();
+    if (current.token !== token || (expected && current.revision !== expected.revision)) {
+      if (allowRefresh && current.token) {
+        applyRequestSession(config, current);
+        return verifyRequestAccount(current.token, expectedUserId, false, config);
+      }
       throw accountUnavailableError();
     }
+    if (response.status !== 200) throw accountUnavailableError();
     const actualUserId = response.data?.user?.id;
     if (typeof actualUserId !== 'string' || !actualUserId.trim()) throw accountUnavailableError();
     invalidateStaleDiaryIdentity(actualUserId, token);
@@ -71,24 +110,28 @@ const verifyRequestAccount = async (
     return token;
   } catch (error) {
     if (isDiaryAccountChangedError(error)) throw error;
-    // 만료된 토큰만 한 번 갱신한다. 갱신된 토큰의 계정도 확인한다.
-    if (diarySessionEnded(config)) throw new axios.CanceledError();
+    const current = getAuthSession();
+    if (diarySessionEnded(config) || (expected && !sameSession(expected, current)) || current.loggingOut)
+      throw new axios.CanceledError();
+    if (allowRefresh && current.token && (current.token !== token || (expected && current.revision !== expected.revision))) {
+      applyRequestSession(config, current);
+      return verifyRequestAccount(current.token, expectedUserId, false, config);
+    }
     if ((error as AxiosError).response?.status === 403) {
-      if (getAccessToken() !== token) throw new axios.CanceledError();
-      await handleAuthFailure();
+      await handleAuthFailure(expected);
       throw accountUnavailableError();
     }
-    if (allowRefresh && (error as AxiosError).response?.status === 401 && getAccessToken() === token) {
+    if (allowRefresh && (error as AxiosError).response?.status === 401) {
       try {
-        const refreshed = await refreshAccessToken();
+        const refreshed = await refreshAccessToken(expected);
         if (diarySessionEnded(config)) throw new axios.CanceledError();
+        applyRequestSession(config, getAuthSession());
         return await verifyRequestAccount(refreshed, expectedUserId, false, config);
       } catch (refreshError) {
         if (isDiaryAccountChangedError(refreshError)) throw refreshError;
         throw accountUnavailableError();
       }
     }
-    // 확인 요청의 오류를 전역 인증 인터셉터에 전달하지 않는다.
     throw accountUnavailableError();
   }
 };
@@ -119,12 +162,15 @@ api.interceptors.request.use(async config => {
     return config;
   }
 
-  let token = getAccessToken();
+  const session = getAuthSession();
+  if ((session.loggingOut && !config.skipAuthRefresh) || (config.authSession && !sameSession(requestSession(config)!, session))) throw new axios.CanceledError();
+  let token = session.token;
   if (config.guardFreshAuth && config.url === '/auth/logout') {
     const expectedAuthorization = config.headers.Authorization || undefined;
     const currentAuthorization = token ? `Bearer ${token}` : undefined;
     if (expectedAuthorization !== currentAuthorization) throw new axios.CanceledError();
   }
+  applyRequestSession(config, session);
   if (config.expectedUserId !== undefined) {
     config.requireStoredDiaryUser ??= storedDiaryUserId() !== undefined;
     const retry = (config as InternalAxiosRequestConfig & { _retry?: boolean })._retry;
@@ -145,14 +191,17 @@ api.interceptors.request.use(async config => {
  */
 const isStaleFreshRequest = (config?: InternalAxiosRequestConfig) => {
   if (!config?.guardFreshAuth) return false;
-  const token = getAccessToken();
-  const currentAuthorization = token ? `Bearer ${token}` : undefined;
-  return config.headers?.Authorization !== currentAuthorization;
+  const current = getAuthSession();
+  const expected = requestSession(config);
+  return Boolean(expected && (!sameSession(expected, current) ||
+    (config.url === '/auth/logout' && (expected.token !== current.token || expected.revision !== current.revision))));
 };
 
 api.interceptors.response.use(
   response => {
-    if (isStaleFreshRequest(response.config)) throw new axios.CanceledError();
+    if (isStaleFreshRequest(response.config) ||
+        (!response.config.expectedUserId && response.config.authSession &&
+          !sameSession(requestSession(response.config)!, getAuthSession()))) throw new axios.CanceledError();
     if (response.config.guardFreshAuth && response.config.url === '/auth/me' && response.status === 200) {
       const id = response.data?.user?.id;
       const authorization = response.config.headers?.Authorization;
@@ -168,14 +217,9 @@ api.interceptors.response.use(
       _retry?: boolean;
     };
 
-    if (originalRequest?.signal?.aborted || isStaleFreshRequest(originalRequest)) {
+    if (originalRequest?.signal?.aborted || isStaleFreshRequest(originalRequest) ||
+        (originalRequest?.authSession && !sameSession(requestSession(originalRequest)!, getAuthSession()))) {
       return Promise.reject(new axios.CanceledError());
-    }
-
-    // 계정이 바뀐 뒤 도착한 작성 요청의 오류는 현재 계정에 영향을 주지 않는다.
-    if (originalRequest?.expectedUserId !== undefined &&
-        originalRequest.headers?.Authorization !== `Bearer ${getAccessToken()}`) {
-      return Promise.reject(error);
     }
 
     if (originalRequest?.expectedUserId && diarySessionEnded(originalRequest)) {
@@ -184,12 +228,14 @@ api.interceptors.response.use(
 
     // 403 에러인 경우 인증 실패 처리
     if (error.response?.status === 403) {
-      await handleAuthFailure();
-      return Promise.reject(error);
+      if (requestSession(originalRequest)?.token && !originalRequest.skipAuthRefresh) {
+        await handleAuthFailure(requestSession(originalRequest));
+      }
+      return Promise.reject(safeError(error));
     }
 
     // 401 에러이고, 재시도한 요청이 아닐 경우
-    if (error.response?.status === 401 && originalRequest && !originalRequest._retry &&
+    if (error.response?.status === 401 && requestSession(originalRequest)?.token && !originalRequest.skipAuthRefresh && !originalRequest._retry &&
       originalRequest.url !== '/auth/login' &&
       originalRequest.url !== '/auth/reissue') {
 
@@ -197,9 +243,9 @@ api.interceptors.response.use(
 
       try {
         // tokenManager가 중복 요청 방지 및 토큰 갱신을 처리
-        const newAccessToken = await refreshAccessToken();
+        const newAccessToken = await refreshAccessToken(requestSession(originalRequest));
         // 재발급은 공유되지만 취소된 원 요청은 다시 보내지 않는다.
-        if (originalRequest.signal?.aborted) {
+        if (originalRequest.signal?.aborted || !sameSession(requestSession(originalRequest)!, getAuthSession())) {
           return Promise.reject(new axios.CanceledError());
         }
 
@@ -217,7 +263,7 @@ api.interceptors.response.use(
       }
     }
 
-    return Promise.reject(error);
+    return Promise.reject(safeError(error));
   },
 );
 

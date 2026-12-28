@@ -162,3 +162,17 @@ describe('authStore login', () => {
     expect(user?.avatar).toBe('http://example.com/img.png');
   });
 });
+
+it('다른 탭의 로그아웃 저장값 삭제는 이전 사용자를 복구하지 않는다', async () => {
+  const { getAuthSession, newAuthSession, writeAuthSession } = await import('@/lib/auth/sessionCoordinator');
+  writeAuthSession(newAuthSession('access-a'));
+  useAuthStore.getState().login({ id: 'a', email: 'a@example.test', nickname: 'a', avatar: '' });
+  writeAuthSession({ ...getAuthSession(), loggingOut: true });
+  localStorage.removeItem('auth-storage');
+  window.dispatchEvent(new StorageEvent('storage', { key: 'auth-storage', newValue: null }));
+  await useAuthStore.getState().checkAuth();
+  expect(useAuthStore.getState().user).toBeNull();
+  expect(useAuthStore.getState().isLoggedIn).toBe(false);
+  expect(JSON.parse(localStorage.getItem('auth-storage') ?? '{}').state?.isLoggedIn).not.toBe(true);
+  localStorage.clear();
+});

@@ -103,12 +103,12 @@ describe('SSEInitializer', () => {
     expect(sharedWorkerPorts).toHaveLength(1);
     expect(eventSources).toHaveLength(0);
     expect(sharedWorkerPorts[0].start).toHaveBeenCalled();
-    expect(sharedWorkerPorts[0].postMessage).toHaveBeenCalledWith({
+    expect(sharedWorkerPorts[0].postMessage).toHaveBeenCalledWith(expect.objectContaining({
       type: 'CONNECT',
       clientId: expect.any(String),
       token: 'access-token',
       serverUrl: 'http://localhost:8080/api',
-    });
+    }));
   });
 
   it('SharedWorker가 전달한 unread count 메시지를 notificationStore에 반영한다', () => {
@@ -134,17 +134,18 @@ describe('SSEInitializer', () => {
 
     render(<SSEInitializer />);
 
+    getAccessTokenMock.mockReturnValue('new-access-token');
     await act(async () => {
       sharedWorkerPorts[0].receive({ type: 'REQUEST_TOKEN_REFRESH' });
       await Promise.resolve();
     });
 
     expect(refreshAccessTokenMock).toHaveBeenCalledTimes(1);
-    expect(sharedWorkerPorts[0].postMessage).toHaveBeenCalledWith({
+    expect(sharedWorkerPorts[0].postMessage).toHaveBeenCalledWith(expect.objectContaining({
       type: 'TOKEN_REFRESHED',
       clientId: expect.any(String),
       token: 'new-access-token',
-    });
+    }));
   });
 
   it.each([

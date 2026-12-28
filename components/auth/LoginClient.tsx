@@ -5,8 +5,6 @@ import { useRouter } from 'next/navigation';
 import { Loader2 } from 'lucide-react';
 import { login } from '@/lib/api/auth';
 import Link from 'next/link';
-import useAuthStore from '@/components/store/authStore';
-import { AUTH_TOKEN_KEY } from '@/lib/constants';
 import { getApiErrorMessage } from '@/lib/utils/apiError';
 
 const LoginClient = () => {
@@ -22,28 +20,8 @@ const LoginClient = () => {
     setIsLoading(true);
 
     try {
-      const response = await login({ email, password });
-      
-      let token: string | null = null;
-      const authHeader = response.headers['authorization'];
-      const user = response.data.user;
-
-      if (authHeader && authHeader.startsWith('Bearer ')) {
-        token = authHeader.slice(7);
-        if (token != null) {
-          localStorage.setItem(AUTH_TOKEN_KEY, token);
-        }
-      } else {
-        console.warn('응답 헤더에 토큰이 없습니다.');
-      }
-
-      if (token && user) {
-        useAuthStore.getState().login(user);
-        router.push('/');
-      } else {
-        // 성공 응답을 받았으나 토큰이나 유저 정보가 없는 경우
-        throw new Error('인증 정보가 올바르지 않습니다.');
-      }
+      await login({ email, password });
+      router.push('/');
     } catch (error: unknown) {
       setMessage(getApiErrorMessage(error, '잠시 후 다시 시도해주세요.'));
       setIsLoading(false);

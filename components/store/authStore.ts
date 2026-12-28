@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import { AuthStatus, User } from '@/types/auth';
 import { AUTH_TOKEN_KEY } from '@/lib/constants';
+import { getAuthSession, sameSession } from '@/lib/auth/sessionCoordinator';
 
 interface AuthState {
   authStatus: AuthStatus;
@@ -14,6 +15,7 @@ interface AuthState {
 }
 
 let authCheckPromise: Promise<void> | null = null;
+let retryTimer: ReturnType<typeof setTimeout> | null = null;
 
 const normalizeUser = (user: User): User => {
   const avatar = user.avatar || user.avatarUrl || '';
@@ -45,7 +47,12 @@ const useAuthStore = create<AuthState>()(
         // persist 미들웨어가 accessToken을 localStorage에서 로드한 후 호출되어야 함.
         // (onRehydrateStorage 콜백을 통해)
         if (typeof window !== 'undefined') {
-          const token = localStorage.getItem(AUTH_TOKEN_KEY); // 스토어의 현재 accessToken
+          const session = getAuthSession();
+          const token = session.token;
+          if (session.loggingOut) {
+            set({ authStatus: 'anonymous', isLoggedIn: false, user: null });
+            return;
+          }
           const user = get().user;
           if (token && user) {
             set({
@@ -72,14 +79,18 @@ const useAuthStore = create<AuthState>()(
             try {
               const { getCurrentUser } = await import('@/lib/api/auth');
               const currentUser = await getCurrentUser();
-              set({
-                authStatus: 'authenticated',
-                isLoggedIn: true,
-                user: normalizeUser(currentUser),
-              });
+              if (sameSession(session, getAuthSession()) && !getAuthSession().loggingOut) {
+                set({ authStatus: 'authenticated', isLoggedIn: true, user: normalizeUser(currentUser) });
+              }
             } catch {
-              localStorage.removeItem(AUTH_TOKEN_KEY);
-              set({ authStatus: 'anonymous', isLoggedIn: false, user: null });
+              const current = getAuthSession();
+              if (!current.token || current.loggingOut) {
+                set({ authStatus: 'anonymous', isLoggedIn: false, user: null });
+              } else if (sameSession(session, current)) {
+                // 네트워크 장애는 세션을 지우지 않고 복구를 다시 시도한다.
+                if (retryTimer) clearTimeout(retryTimer);
+                retryTimer = setTimeout(() => { void get().checkAuth(); }, 5000);
+              }
             } finally {
               authCheckPromise = null;
             }
@@ -107,5 +118,19 @@ const useAuthStore = create<AuthState>()(
     }
   )
 );
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', event => {
+    if (event.key !== 'auth-storage') return;
+    if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+    // 삭제 이벤트에서는 이전 메모리 사용자를 재저장하거나 복구하지 않는다.
+    if (event.newValue === null && localStorage.getItem('auth-storage') === null) {
+      useAuthStore.setState({ authStatus: 'anonymous', isLoggedIn: false, user: null });
+      return;
+    }
+    if (getAuthSession().loggingOut) return;
+    void Promise.resolve(useAuthStore.persist.rehydrate()).then(() => useAuthStore.getState().checkAuth());
+  });
+}
 
 export default useAuthStore;

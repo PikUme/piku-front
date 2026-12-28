@@ -1,3 +1,4 @@
+import type { AuthSession } from '@/lib/auth/sessionCoordinator';
 import type {
   SseTabToWorkerMessage,
   SseWorkerToTabMessage,
@@ -62,6 +63,10 @@ export const createSseSharedWorkerController = ({
 }: CreateControllerOptions) => {
   const ports = new Map<SseWorkerMessagePort, PortState>();
   let token: string | null = null;
+  let session: AuthSession | undefined;
+  const isOlderSession = (incoming?: AuthSession) => Boolean(incoming && session &&
+    ((incoming.generation ?? 0) < (session.generation ?? 0) ||
+     (incoming.id === session.id && incoming.revision < session.revision)));
   let serverUrl: string | null = null;
   let eventSource: SseEventSourceLike | null = null;
   let reconnectTimeout: ReturnType<typeof setTimeout> | null = null;
@@ -152,7 +157,9 @@ export const createSseSharedWorkerController = ({
       broadcast({ type: 'SET_UNREAD_COUNT', count: unreadCount });
     };
 
+    const source = eventSource;
     eventSource.onerror = (event) => {
+      if (eventSource !== source) return;
       closeEventSource();
 
       const status = getSseErrorStatus(event);
@@ -207,7 +214,7 @@ export const createSseSharedWorkerController = ({
       refreshTimeout = null;
       requestTokenRefresh(timedOutPort ?? undefined);
     }, TOKEN_REFRESH_RESPONSE_TIMEOUT);
-    postToPort(nextRefreshPort, { type: 'REQUEST_TOKEN_REFRESH' });
+    postToPort(nextRefreshPort, { type: 'REQUEST_TOKEN_REFRESH', ...(session ? { session } : {}) });
   };
 
   const applyUnreadCount = (count: number) => {
@@ -229,6 +236,7 @@ export const createSseSharedWorkerController = ({
       clearRefreshTimeout();
       closeEventSource();
       token = null;
+      session = undefined;
       serverUrl = null;
       unreadCount = null;
       isRefreshingToken = false;
@@ -249,16 +257,22 @@ export const createSseSharedWorkerController = ({
         if (state) {
           state.clientId = message.clientId;
         }
-        token = message.token;
-        serverUrl = message.serverUrl;
+        if (!isOlderSession(message.session)) {
+          if (session && message.session && (session.id !== message.session.id || session.revision !== message.session.revision)) closeEventSource();
+          token = message.token;
+          session = message.session;
+          serverUrl = message.serverUrl;
+        }
         if (unreadCount !== null) {
           postToPort(port, { type: 'SET_UNREAD_COUNT', count: unreadCount });
         }
         connect();
         break;
       case 'VISIBILITY_VISIBLE':
-        if (message.token) {
+        if (message.token && !isOlderSession(message.session)) {
+          if (message.session && session && (session.id !== message.session.id || session.revision !== message.session.revision)) closeEventSource();
           token = message.token;
+          session = message.session ?? session;
         }
         if (unreadCount !== null) {
           postToPort(port, { type: 'SET_UNREAD_COUNT', count: unreadCount });
@@ -266,7 +280,11 @@ export const createSseSharedWorkerController = ({
         connect();
         break;
       case 'TOKEN_REFRESHED':
+        if (isOlderSession(message.session)) break;
+        if (message.session && session && message.session.id === session.id &&
+            message.session.revision === session.revision) break;
         token = message.token;
+        session = message.session ?? session;
         isRefreshingToken = false;
         refreshPort = null;
         clearRefreshTimeout();
@@ -275,6 +293,8 @@ export const createSseSharedWorkerController = ({
         connect();
         break;
       case 'TOKEN_REFRESH_FAILED':
+        if (isOlderSession(message.session)) break;
+        if (message.session) session = message.session;
         isRefreshingToken = false;
         refreshPort = null;
         clearRefreshTimeout();
@@ -298,6 +318,7 @@ export const createSseSharedWorkerController = ({
         clearRefreshTimeout();
         closeEventSource();
         token = null;
+        session = undefined;
         unreadCount = null;
         isRefreshingToken = false;
         refreshPort = null;

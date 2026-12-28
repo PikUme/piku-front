@@ -2,6 +2,7 @@
 
 import { useEffect, useRef } from 'react';
 import useAuthStore from '../store/authStore';
+import { getAuthSession, sameSession, type AuthSession } from '@/lib/auth/sessionCoordinator';
 import { getServerURL } from '@/lib/utils/url';
 import { EventSourcePolyfill } from 'event-source-polyfill';
 import useNotificationStore from '../store/notificationStore';
@@ -32,7 +33,7 @@ const SSEInitializer = () => {
     return null;
   }
 
-  const { isLoggedIn } = useAuthStore();
+  const { isLoggedIn, user } = useAuthStore();
   const { setUnreadCount, incrementUnreadCount } = useNotificationStore();
   const eventSourceRef = useRef<EventSourcePolyfill | null>(null);
   const reconnectTimeoutRef = useRef<NodeJS.Timeout | null>(null);
@@ -82,16 +83,17 @@ const SSEInitializer = () => {
           incrementUnreadCount();
           break;
         case 'REQUEST_TOKEN_REFRESH':
-          refreshAccessToken()
+          const requestedSession = message.session ?? getAuthSession();
+          refreshAccessToken(requestedSession)
             .then((newToken) => {
-              if (isMounted) {
-                sharedWorkerConnection?.postTokenRefreshSucceeded(newToken);
+              if (isMounted && sameSession(requestedSession, getAuthSession()) && getAccessToken() === newToken) {
+                sharedWorkerConnection?.postTokenRefreshSucceeded(newToken, getAuthSession());
               }
             })
             .catch(() => {
-              if (isMounted) {
+              if (isMounted && sameSession(requestedSession, getAuthSession())) {
                 sharedWorkerConnection?.postTokenRefreshFailed(
-                  Boolean(getAccessToken()),
+                  Boolean(getAccessToken()), getAuthSession(),
                 );
               }
             });
@@ -106,6 +108,7 @@ const SSEInitializer = () => {
 
     sharedWorkerConnection = createSseSharedWorkerConnection({
       token,
+      session: getAuthSession(),
       serverUrl: getServerURL(),
       onMessage: handleWorkerMessage,
     });
@@ -113,18 +116,26 @@ const SSEInitializer = () => {
     if (sharedWorkerConnection) {
       const handleWorkerVisibilityChange = () => {
         if (document.visibilityState === 'visible') {
-          sharedWorkerConnection?.notifyVisible(getAccessToken());
+          sharedWorkerConnection?.notifyVisible(getAccessToken(), getAuthSession());
         }
       };
 
-      document.addEventListener(
-        'visibilitychange',
-        handleWorkerVisibilityChange,
-      );
+      let workerSession = getAuthSession();
+      const handleSessionChange = () => {
+        const current = getAuthSession();
+        if (sameSession(workerSession, current) && workerSession.revision === current.revision) return;
+        workerSession = current;
+        if (current.token) sharedWorkerConnection?.postTokenRefreshSucceeded(current.token, current);
+      };
+      window.addEventListener('piku-auth-session', handleSessionChange);
+      window.addEventListener('storage', handleSessionChange);
+      document.addEventListener('visibilitychange', handleWorkerVisibilityChange);
 
       return () => {
         isMounted = false;
         sharedWorkerConnection?.dispose();
+        window.removeEventListener('piku-auth-session', handleSessionChange);
+        window.removeEventListener('storage', handleSessionChange);
         document.removeEventListener(
           'visibilitychange',
           handleWorkerVisibilityChange,
@@ -132,7 +143,7 @@ const SSEInitializer = () => {
       };
     }
 
-    const connect = (token: string) => {
+    const connect = (token: string, connectionSession: AuthSession = getAuthSession()) => {
       // 언마운트 체크
       if (!isMounted) return;
 
@@ -169,7 +180,9 @@ const SSEInitializer = () => {
         }
       };
 
+      const source = eventSourceRef.current;
       eventSourceRef.current.onerror = (event: unknown) => {
+        if (eventSourceRef.current !== source) return;
         // 기존 연결 정리
         if (eventSourceRef.current) {
           eventSourceRef.current.close();
@@ -197,7 +210,7 @@ const SSEInitializer = () => {
         }
 
         // 인증 실패가 명확한 경우에만 토큰 리프레시 시도 후 재연결
-        refreshAccessToken()
+        refreshAccessToken(connectionSession)
           .then((newToken) => {
             // 리프레시 성공 → 새 토큰으로 즉시 재연결
             if (isMounted) {
@@ -224,6 +237,18 @@ const SSEInitializer = () => {
       }
     };
 
+    let connectedSession = getAuthSession();
+    const handleSessionChange = () => {
+      const current = getAuthSession();
+      if (sameSession(connectedSession, current) && connectedSession.revision === current.revision) return;
+      connectedSession = current;
+      eventSourceRef.current?.close();
+      eventSourceRef.current = null;
+      clearReconnectTimeout();
+      if (current.token) connect(current.token, current);
+    };
+    window.addEventListener('piku-auth-session', handleSessionChange);
+    window.addEventListener('storage', handleSessionChange);
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
@@ -233,9 +258,11 @@ const SSEInitializer = () => {
         eventSourceRef.current.close();
         eventSourceRef.current = null;
       }
+      window.removeEventListener('piku-auth-session', handleSessionChange);
+      window.removeEventListener('storage', handleSessionChange);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [isLoggedIn]);
+  }, [isLoggedIn, user?.id]);
 
   return null;
 };

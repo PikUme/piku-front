@@ -1,122 +1,84 @@
 import axios from 'axios';
 import { getServerURL } from '@/lib/utils/url';
-import { AUTH_TOKEN_KEY } from '@/lib/constants';
+import {
+  AuthSessionChangedError, getAuthSession, getDeviceId, newAuthSession,
+  sameSession, withAuthCookieLock, writeAuthSession, type AuthSession,
+} from './sessionCoordinator';
 
-/**
- * 공통 토큰 관리 모듈
- *
- * Axios 인터셉터, SSE, fetch 등 어디서든 사용할 수 있는
- * 토큰 리프레시 및 인증 실패 처리 유틸리티입니다.
- *
- * - refreshAccessToken(): 중복 호출 방지 (싱글턴 Promise 패턴)
- * - handleAuthFailure(): authStore 정리 + 서버 로그아웃 + 리다이렉트
- */
+export const getAccessToken = (): string | null => getAuthSession().token;
 
-// 현재 진행 중인 리프레시 Promise (싱글턴 패턴)
-let refreshPromise: Promise<string> | null = null;
-let refreshTokenSnapshot: string | null = null;
+const statusOf = (error: unknown) =>
+  (error as { response?: { status?: number } } | null)?.response?.status;
 
-const getResponseStatus = (error: unknown): number | undefined => {
-  if (typeof error !== 'object' || error === null || !('response' in error)) {
-    return undefined;
-  }
+export const isRefreshRejected = (error: unknown) =>
+  statusOf(error) === 401 || statusOf(error) === 403;
 
-  return (error as { response?: { status?: number } }).response?.status;
-};
-
-const isAuthFailureStatus = (status: number | undefined): boolean =>
-  status === 401 || status === 403;
-
-/**
- * localStorage에서 현재 accessToken을 반환합니다.
- */
-export const getAccessToken = (): string | null => {
-  if (typeof window === 'undefined') return null;
-  return localStorage.getItem(AUTH_TOKEN_KEY);
-};
-
-/**
- * 리프레시 토큰(HttpOnly 쿠키)으로 새 accessToken을 발급받습니다.
- *
- * 이미 리프레시가 진행 중이면 기존 Promise를 반환하여 중복 요청을 방지합니다.
- * 성공 시 localStorage에 새 토큰을 저장하고 반환합니다.
- * 401/403 실패 시 handleAuthFailure()를 호출하고 에러를 throw합니다.
- * 네트워크 오류나 5xx는 일시 장애로 보고 기존 토큰을 유지합니다.
- */
-export const refreshAccessToken = (): Promise<string> => {
-  // 이미 리프레시 진행 중이면 같은 Promise 반환
-  const tokenAtStart = getAccessToken();
-  if (refreshPromise) {
-    if (refreshTokenSnapshot !== tokenAtStart) {
-      return Promise.reject(new Error('인증 계정이 변경되었습니다.'));
-    }
-    return refreshPromise;
-  }
-
-  refreshTokenSnapshot = tokenAtStart;
-  refreshPromise = (async () => {
-    try {
-      const response = await axios.post(
-        `${getServerURL()}/auth/reissue`,
-        {},
-        { withCredentials: true },
-      );
-
-      const authHeader = response.headers['authorization'];
-      if (!authHeader || !authHeader.startsWith('Bearer ')) {
-        throw new Error('New access token not found in response header.');
-      }
-
-      const newAccessToken = authHeader.slice(7);
-      if (!newAccessToken || getAccessToken() !== tokenAtStart) {
-        throw new Error('인증 계정이 변경되었습니다.');
-      }
-      localStorage.setItem(AUTH_TOKEN_KEY, newAccessToken);
-
-      return newAccessToken;
-    } catch (error) {
-      if (isAuthFailureStatus(getResponseStatus(error)) && getAccessToken() === tokenAtStart) {
-        await handleAuthFailure();
-      }
-      throw error;
-    } finally {
-      refreshPromise = null;
-      refreshTokenSnapshot = null;
-    }
-  })();
-
-  return refreshPromise;
-};
-
-/**
- * 인증 완전 실패 시 정리 절차를 수행합니다.
- *
- * 1. localStorage에서 accessToken 삭제
- * 2. authStore 상태 초기화 (isLoggedIn=false, user=null)
- * 3. 서버 로그아웃 API 호출 (실패해도 무시)
- * 4. 로그인 페이지로 리다이렉트
- */
-export const handleAuthFailure = async (): Promise<void> => {
-  if (typeof window === 'undefined') return;
-
-  // 1. 토큰 삭제
-  localStorage.removeItem(AUTH_TOKEN_KEY);
+// 이 함수는 쿠키 잠금을 다시 획득하지 않는다. 호출자가 현재 세션을 확인한다.
+const clearCurrentSession = async (expected: AuthSession) => {
+  const current = getAuthSession();
+  if (!sameSession(expected, current) || expected.revision !== current.revision || expected.token !== current.token) return;
+  writeAuthSession(newAuthSession(null));
   localStorage.removeItem('deviceId');
-
-  // 2. authStore 상태 초기화 (동적 import로 순환참조 방지)
-  const { default: useAuthStore } = await import(
-    '@/components/store/authStore'
-  );
-  const { logout } = useAuthStore.getState();
-  logout();
-
-  // 3. 서버 로그아웃 (실패해도 무시)
-  try {
-    await axios.post(`${getServerURL()}/auth/logout`, {}, { withCredentials: true });
-  } catch {
-    // 서버 로그아웃 실패는 무시
-  }
-
-  // 4. 로그인 페이지로 리다이렉트
+  const { default: useAuthStore } = await import('@/components/store/authStore');
+  useAuthStore.getState().logout();
   window.location.href = '/login';
+};
+
+export const handleAuthFailure = (expected = getAuthSession()): Promise<void> => {
+  if (typeof window === 'undefined') return Promise.resolve();
+  return withAuthCookieLock(() => clearCurrentSession(expected));
+};
+
+// 호출자는 쿠키 잠금을 보유해야 한다. 로그아웃의 만료 토큰 처리에도 사용한다.
+export const refreshAccessTokenWhileLocked = async (expected: AuthSession, forLogout = false): Promise<string> => {
+    const current = getAuthSession();
+    if (!current.token || !sameSession(expected, current) || (current.loggingOut && !forLogout)) throw new AuthSessionChangedError();
+    // 다른 탭에서 같은 세션을 이미 갱신했다면 쿠키를 다시 소비하지 않는다.
+    if (current.failureId && current.failureId !== expected.failureId) throw new Error('인증 갱신 결과를 확인할 수 없습니다.');
+    if (current.revision !== expected.revision || current.token !== expected.token) return current.token;
+    if (current.uncertain) {
+      await clearCurrentSession(current);
+      throw new Error('이전 인증 갱신 결과를 확인할 수 없습니다. 다시 로그인해 주세요.');
+    }
+    // 응답을 받기 전에 탭이 종료되어도 같은 쿠키를 자동 재전송하지 않는다.
+    writeAuthSession({ ...current, uncertain: true });
+    try {
+      const deviceId = getDeviceId();
+      const response = await axios.post(
+        `${getServerURL()}/auth/reissue`, {},
+        { withCredentials: true, headers: deviceId ? { 'Device-Id': deviceId } : {} },
+      );
+      const header = response.headers['authorization'];
+      const token = typeof header === 'string' && header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+      if (!token) throw new Error('인증 갱신 응답을 확인할 수 없습니다.');
+      if (!sameSession(current, getAuthSession())) throw new AuthSessionChangedError();
+      writeAuthSession({ id: current.id, generation: current.generation, revision: current.revision + 1, token, ...(getAuthSession().loggingOut ? { loggingOut: true } : {}) });
+      return token;
+    } catch (error) {
+      if (!sameSession(current, getAuthSession())) throw error;
+      if (isRefreshRejected(error)) {
+        await clearCurrentSession(current);
+      } else if (statusOf(error) && (statusOf(error) ?? 0) >= 500) {
+        // 서버가 명시적으로 실패를 응답한 경우 저장은 롤백된다.
+        writeAuthSession({ ...current, ...(getAuthSession().loggingOut ? { loggingOut: true } : {}), uncertain: false, failureId: newAuthSession(null).id });
+      } else {
+        // 결과가 유실되면 이미 대기하던 요청도 구 쿠키를 재전송하지 않는다.
+        writeAuthSession({ ...current, ...(getAuthSession().loggingOut ? { loggingOut: true } : {}), uncertain: true, failureId: newAuthSession(null).id });
+      }
+      // 네트워크 또는 잘못된 성공 응답은 결과를 알 수 없어 재전송을 막는다.
+      throw error;
+    }
+};
+
+let pending: { session: AuthSession; promise: Promise<string> } | null = null;
+
+export const refreshAccessToken = (expected = getAuthSession()): Promise<string> => {
+  if (pending && sameSession(pending.session, expected) &&
+      pending.session.revision === expected.revision) return pending.promise;
+
+  const promise = withAuthCookieLock(() => refreshAccessTokenWhileLocked(expected));
+  const entry = { session: expected, promise };
+  pending = entry;
+  void promise.finally(() => { if (pending === entry) pending = null; }).catch(() => {});
+  return promise;
 };

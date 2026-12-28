@@ -1,22 +1,28 @@
+import type { AuthSession } from '@/lib/auth/sessionCoordinator';
+
 export type SseTabToWorkerMessage =
   | {
       type: 'CONNECT';
       clientId: string;
       token: string;
       serverUrl: string;
+      session?: AuthSession;
     }
   | {
       type: 'VISIBILITY_VISIBLE';
+      session?: AuthSession;
       clientId: string;
       token: string | null;
     }
   | {
       type: 'TOKEN_REFRESHED';
+      session?: AuthSession;
       clientId: string;
       token: string;
     }
   | {
       type: 'TOKEN_REFRESH_FAILED';
+      session?: AuthSession;
       clientId: string;
       hasAccessToken: boolean;
     }
@@ -44,6 +50,7 @@ export type SseWorkerToTabMessage =
     }
   | {
       type: 'REQUEST_TOKEN_REFRESH';
+      session?: AuthSession;
     }
   | {
       type: 'AUTH_FAILED';
