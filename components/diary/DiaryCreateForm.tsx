@@ -2,12 +2,10 @@
 
 import { useState, useRef, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
-import { useForm } from 'react-hook-form';
-import { zodResolver } from '@hookform/resolvers/zod';
+import { isDiaryAccountChangedError } from '@/lib/api/api';
 import {
   createDiary,
   generateAiPhotos,
-  getMonthlyDiaries,
   getRemainingAiRequests,
 } from '@/lib/api/diary';
 import useAuthStore from '../store/authStore';
@@ -34,12 +32,15 @@ import {
 } from '@/types/diary';
 import { useBodyScrollLock } from '@/hooks/useBodyScrollLock';
 import { useHeaderVisibility } from '@/hooks/useHeaderVisibility';
+import { useDiaryDraft } from './useDiaryDraft';
+import { useDiaryLeaveGuard } from './useDiaryLeaveGuard';
 import {
   getApiErrorMessage,
   getFieldError,
+  getProblemDetail,
 } from '@/lib/utils/apiError';
 import { getPrivacyLabel, PRIVACY_OPTIONS } from '@/lib/utils/privacy';
-import { getSeoulDate } from '@/lib/utils/date';
+import { getSeoulDate, isValidDate } from '@/lib/utils/date';
 import {
   X,
   EyeOff,
@@ -77,9 +78,18 @@ const _PR: Record<PrivacyStatus, string> = {
 
 const getSavedPrivacy = (): PrivacyStatus => {
   if (typeof window === 'undefined') return 'PUBLIC';
-  const v = localStorage.getItem(_PK);
-  if (v === null) return 'PUBLIC';
-  return _PM[v] ?? 'PUBLIC';
+  try {
+    const v = localStorage.getItem(_PK);
+    return v === null ? 'PUBLIC' : _PM[v] ?? 'PUBLIC';
+  } catch {
+    return 'PUBLIC';
+  }
+};
+
+const getInitialRouteDate = (date: string) => {
+  if (typeof window === 'undefined') return date;
+  const match = window.location.pathname.match(/^\/diary\/new\/(\d{4}-\d{2}-\d{2})\/?$/);
+  return match && isValidDate(match[1]) ? match[1] : date;
 };
 
 const parseRouteDate = (dateString: string) => new Date(`${dateString}T00:00:00`);
@@ -185,14 +195,23 @@ interface DiaryCreateFormProps {
 
 const DiaryCreateForm = ({ date }: DiaryCreateFormProps) => {
   const router = useRouter();
+  // Next can restore an older route tree after a native history traversal.
+  const [initialRoute] = useState(() => ({ propDate: date, date: getInitialRouteDate(date) }));
+  const routeDate = date === initialRoute.propDate ? initialRoute.date : date;
   const [allPhotos, setAllPhotos] = useState<UnifiedPhoto[]>([]);
-  const [privacy, setPrivacy] = useState<PrivacyStatus>(getSavedPrivacy);
+  const [defaultPrivacy] = useState<PrivacyStatus>(getSavedPrivacy);
+  const draft = useDiaryDraft(routeDate, defaultPrivacy);
+  const privacy = draft.privacy;
+  const selectedDate = draft.date;
+  const contentValue = draft.content;
+  const setPrivacy = (value: PrivacyStatus) => {
+    if (canEdit && !submitLock.current) draft.change({ privacy: value });
+  };
   const [isPrivacyModalOpen, setIsPrivacyModalOpen] = useState(false);
   const [isAiCharacterModalOpen, setIsAiCharacterModalOpen] = useState(false);
-  const [selectedDate, setSelectedDate] = useState(date);
   const [isDatePickerOpen, setIsDatePickerOpen] = useState(false);
   const [displayMonth, setDisplayMonth] = useState(() =>
-    startOfMonth(parseRouteDate(date)),
+    startOfMonth(parseRouteDate(routeDate)),
   );
   const [occupiedDatesByMonth, setOccupiedDatesByMonth] = useState<
     Record<string, string[]>
@@ -201,6 +220,7 @@ const DiaryCreateForm = ({ date }: DiaryCreateFormProps) => {
     Partial<Record<string, MonthAvailabilityStatus>>
   >({});
   const [isLoadingOccupiedDates, setIsLoadingOccupiedDates] = useState(false);
+  const [monthRetry, setMonthRetry] = useState(0);
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isGeneratingAiPhotos, setIsGeneratingAiPhotos] = useState(false);
@@ -220,35 +240,71 @@ const DiaryCreateForm = ({ date }: DiaryCreateFormProps) => {
   );
   const isHeaderVisible = useHeaderVisibility();
 
-  const {
-    register,
-    handleSubmit,
-    formState: { errors },
-    getValues,
-    watch,
-    setValue,
-    setError,
-    clearErrors,
-  } = useForm<DiaryFormValues>({
-    resolver: zodResolver(diarySchema),
-    mode: 'onChange',
+  const [contentError, setContentError] = useState<string | null>(null);
+  const submitLock = useRef(false);
+  const navigationSent = useRef(false);
+  const photoOperationLock = useRef(false);
+  const sessionRef = useRef(draft.sessionVersion);
+  sessionRef.current = draft.sessionVersion;
+  const photosRef = useRef(allPhotos);
+  photosRef.current = allPhotos;
+  const mountedRef = useRef(true);
+  const canEdit = draft.ownerMatches && draft.initialized && !draft.occupied &&
+    !draft.identityLocked && !draft.moving && !isSubmitting;
+  const modalOpen = isDatePickerOpen || isPrivacyModalOpen || isAiCharacterModalOpen || isPreviewModalOpen;
+  const closeModal = () => {
+    setIsDatePickerOpen(false);
+    setIsPrivacyModalOpen(false);
+    setIsAiCharacterModalOpen(false);
+    setIsPreviewModalOpen(false);
+  };
+  const close = useDiaryLeaveGuard({
+    date: selectedDate,
+    dirty: !!contentValue || allPhotos.length > 0,
+    hasPhotos: allPhotos.length > 0,
+    modalOpen,
+    modalLocked: isGeneratingAiPhotos,
+    closeModal,
+    onLeave: draft.depart,
+    skipWarning: draft.skipWarning,
   });
 
-  const contentValue = watch('content');
-
   useEffect(() => {
-    if (contentValue && contentValue.length > 500) {
-      alert('일기는 500자까지만 입력 가능합니다.');
-      setValue('content', contentValue.slice(0, 500), {
-        shouldValidate: true,
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      photosRef.current.forEach(photo => {
+        if (photo.type === 'user' && photo.url.startsWith('blob:')) URL.revokeObjectURL(photo.url);
       });
-    }
-  }, [contentValue, setValue]);
+    };
+  }, []);
 
   useEffect(() => {
-    setSelectedDate(date);
-    setDisplayMonth(startOfMonth(parseRouteDate(date)));
-  }, [date]);
+    photosRef.current.forEach(photo => {
+      if (photo.type === 'user' && photo.url.startsWith('blob:')) URL.revokeObjectURL(photo.url);
+    });
+    photosRef.current = [];
+    setAllPhotos([]);
+    setSelectedImageUrl(null);
+    photoOperationLock.current = false;
+    setIsSubmitting(false);
+    submitLock.current = false;
+    navigationSent.current = false;
+    setIsUploading(false);
+    setIsGeneratingAiPhotos(false);
+    setContentError(null);
+    setIsDatePickerOpen(false);
+    setIsPrivacyModalOpen(false);
+    setIsAiCharacterModalOpen(false);
+    setIsPreviewModalOpen(false);
+  }, [draft.sessionVersion]);
+
+  useEffect(() => {
+    if (!draft.completionReady || !draft.ownerMatches || draft.identityLocked || navigationSent.current) return;
+    navigationSent.current = true;
+    try { localStorage.setItem(_PK, _PR[privacy]); } catch { /* 등록 결과는 유지한다. */ }
+    router.push('/');
+  }, [draft.completionReady, draft.ownerMatches, draft.identityLocked, privacy, router]);
 
   // AI 사진 생성 가능 횟수 가져오기
   useEffect(() => {
@@ -268,71 +324,32 @@ const DiaryCreateForm = ({ date }: DiaryCreateFormProps) => {
 
 
 
-  useEffect(() => {
-    // 컴포넌트가 언마운트될 때만 blob URL을 해제하도록 수정
-    return () => {
-      allPhotos.forEach(photo => {
-        if (photo.type === 'user' && photo.url.startsWith('blob:')) {
-          URL.revokeObjectURL(photo.url);
-        }
-      });
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
   const monthKey = getMonthKey(displayMonth);
   const today = startOfDay(getSeoulDate());
   const currentMonthStart = startOfMonth(today);
   const monthAvailabilityStatus = monthAvailabilityStatusByMonth[monthKey];
 
-  const loadMonthAvailability = async (targetMonth: Date, targetMonthKey: string) => {
-    if (!user?.id) {
-      return;
-    }
-
-    setIsLoadingOccupiedDates(true);
-    setMonthAvailabilityStatusByMonth(prev => ({
-      ...prev,
-      [targetMonthKey]: 'loading',
-    }));
-
-    try {
-      const diaries = await getMonthlyDiaries(
-        user.id,
-        targetMonth.getFullYear(),
-        targetMonth.getMonth() + 1,
-      );
-
-      setOccupiedDatesByMonth(prev => ({
-        ...prev,
-        [targetMonthKey]: diaries.map(diary => diary.date),
-      }));
-      setMonthAvailabilityStatusByMonth(prev => ({
-        ...prev,
-        [targetMonthKey]: 'loaded',
-      }));
-    } catch (error) {
-      console.error('작성된 날짜 조회 실패:', error);
-      setMonthAvailabilityStatusByMonth(prev => ({
-        ...prev,
-        [targetMonthKey]: 'error',
-      }));
-    } finally {
-      setIsLoadingOccupiedDates(false);
-    }
-  };
-
+  const loadMonth = draft.loadMonth;
   useEffect(() => {
-    if (
-      !user?.id ||
-      monthAvailabilityStatus === 'loading' ||
-      monthAvailabilityStatus === 'loaded' ||
-      monthAvailabilityStatus === 'error'
-    ) {
-      return;
-    }
-    void loadMonthAvailability(displayMonth, monthKey);
-  }, [displayMonth, monthAvailabilityStatus, monthKey, user?.id]);
+    if (!isDatePickerOpen || !draft.ownerMatches) return;
+    const controller = new AbortController();
+    setIsLoadingOccupiedDates(true);
+    setMonthAvailabilityStatusByMonth({ [monthKey]: 'loading' });
+    const load = async () => {
+      try {
+        const diaries = await loadMonth(displayMonth.getFullYear(), displayMonth.getMonth() + 1, controller.signal);
+        if (controller.signal.aborted) return;
+        setOccupiedDatesByMonth({ [monthKey]: diaries.map(diary => diary.date) });
+        setMonthAvailabilityStatusByMonth({ [monthKey]: 'loaded' });
+      } catch {
+        if (!controller.signal.aborted) setMonthAvailabilityStatusByMonth({ [monthKey]: 'error' });
+      } finally {
+        if (!controller.signal.aborted) setIsLoadingOccupiedDates(false);
+      }
+    };
+    void load();
+    return () => controller.abort();
+  }, [isDatePickerOpen, displayMonth, monthKey, draft.ownerMatches, draft.sessionVersion, loadMonth, monthRetry]);
 
   const handleDragStart = () => {
     setIsDragging(true);
@@ -413,13 +430,19 @@ const DiaryCreateForm = ({ date }: DiaryCreateFormProps) => {
   }, [isDragging]);
 
   const onSubmit = async (data: DiaryFormValues) => {
-    if (allPhotos.length === 0) {
-      alert('사진을 1장 이상 등록해주세요.');
+    const id = draft.userId;
+    const submittedDate = selectedDate;
+    if (!id || !canEdit || draft.availability !== 'ready' || submitLock.current ||
+      modalOpen || isUploading || isGeneratingAiPhotos || !draft.isCurrent(id, submittedDate)) return;
+    if (allPhotos.length === 0 || allPhotos.length > MAX_TOTAL_PHOTOS) {
+      alert(allPhotos.length === 0 ? '사진을 1장 이상 등록해주세요.' : '사진은 최대 5장까지 추가할 수 있습니다.');
       return;
     }
-    clearErrors('content');
+    setContentError(null);
+    submitLock.current = true;
     setIsSubmitting(true);
 
+    const session = sessionRef.current;
     const userPhotoFiles: File[] = [];
     const imageInfos: {
       type: 'AI_IMAGE' | 'USER_IMAGE';
@@ -454,26 +477,37 @@ const DiaryCreateForm = ({ date }: DiaryCreateFormProps) => {
           imageInfos,
         },
         photos: userPhotoFiles,
-      });
-      localStorage.setItem(_PK, _PR[privacy]);
-      router.push('/');
+      }, id);
+      const active = draft.finish(id, submittedDate, sessionRef.current === session);
+      if (active) {
+        navigationSent.current = true;
+        try { localStorage.setItem(_PK, _PR[privacy]); } catch { /* 등록 결과는 유지한다. */ }
+        router.push('/');
+      }
     } catch (error) {
-      console.error('Failed to create diary:', error);
-
-      const contentFieldError = getFieldError(error, 'content');
-
-      if (contentFieldError) {
-        setError('content', {
-          type: 'server',
-          message: contentFieldError,
-        });
+      if ((error as { response?: { status?: number } })?.response?.status === 409 &&
+        getProblemDetail(error)?.type === 'https://api.pikume.com/problems/diary/conflict') {
+        draft.markOccupied(id, submittedDate, sessionRef.current === session);
         return;
       }
-
+      if (!draft.isCurrent(id, submittedDate) || sessionRef.current !== session) return;
+      if (isDiaryAccountChangedError(error)) { draft.invalidateAccount(); return; }
+      const contentFieldError = getFieldError(error, 'content');
+      if (contentFieldError) { setContentError(contentFieldError); return; }
       alert(getApiErrorMessage(error, '일기 생성에 실패했습니다. 다시 시도해주세요.'));
     } finally {
-      setIsSubmitting(false);
+      if (mountedRef.current && sessionRef.current === session) {
+        submitLock.current = false;
+        setIsSubmitting(false);
+      }
     }
+  };
+
+  const submit = () => {
+    if (modalOpen || submitLock.current || !canEdit) return;
+    const result = diarySchema.safeParse({ content: contentValue });
+    if (!result.success) { setContentError('내용을 입력해주세요.'); return; }
+    void onSubmit(result.data);
   };
 
   const handleOpenAiCharacterModal = () => {
@@ -486,7 +520,7 @@ const DiaryCreateForm = ({ date }: DiaryCreateFormProps) => {
       return;
     }
     
-    const content = getValues('content');
+    const content = contentValue;
     if (!content || content.trim().length === 0) {
       alert('일기 내용을 먼저 입력해주세요.');
       return;
@@ -496,13 +530,19 @@ const DiaryCreateForm = ({ date }: DiaryCreateFormProps) => {
   };
 
   const handleGenerateAiPhotos = async (characterId: number) => {
+    const id = draft.userId;
+    const targetDate = selectedDate;
+    const session = sessionRef.current;
+    if (!id || !canEdit || isUploading || photoOperationLock.current ||
+      draft.availability !== 'ready' || !draft.isCurrent(id, targetDate)) return;
     if (allPhotos.length >= MAX_TOTAL_PHOTOS) {
       alert(`사진은 최대 ${MAX_TOTAL_PHOTOS}장까지 추가할 수 있습니다.`);
       return;
     }
 
-    const content = getValues('content');
+    const content = contentValue;
 
+    photoOperationLock.current = true;
     setIsGeneratingAiPhotos(true);
     
     // 낙관적 업데이트: 요청 전에 횟수 감소
@@ -510,25 +550,32 @@ const DiaryCreateForm = ({ date }: DiaryCreateFormProps) => {
     setRemainingRequests(prev => (prev !== null ? prev - 1 : 0));
     
     try {
-      const newAiPhoto = await generateAiPhotos(content, characterId);
+      const newAiPhoto = await generateAiPhotos(content, characterId, id);
+      if (!draft.isSameContext(id, targetDate) || sessionRef.current !== session) return;
       if (newAiPhoto) {
         const unifiedPhoto: UnifiedPhoto = { ...newAiPhoto, type: 'ai' };
-        setAllPhotos(prev => [...prev, unifiedPhoto]);
+        setAllPhotos(prev => prev.length < MAX_TOTAL_PHOTOS ? [...prev, unifiedPhoto] : prev);
         setIsAiCharacterModalOpen(false);
       }
     } catch (error) {
-      console.error('Failed to generate AI photos:', error);
-      // 실패 시 횟수 복구
+      if (!draft.isSameContext(id, targetDate) || sessionRef.current !== session) return;
+      if (isDiaryAccountChangedError(error)) { draft.invalidateAccount(); return; }
       setRemainingRequests(previousRemaining);
-      alert(getApiErrorMessage(error, 'AI 사진 생성에 실패했습니다.'));
+      if (draft.isCurrent(id, targetDate)) alert(getApiErrorMessage(error, 'AI 사진 생성에 실패했습니다.'));
     } finally {
-      setIsGeneratingAiPhotos(false);
+      if (mountedRef.current && sessionRef.current === session) {
+        photoOperationLock.current = false;
+        setIsGeneratingAiPhotos(false);
+      }
     }
   };
 
   const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const session = sessionRef.current;
+    if (!canEdit || photoOperationLock.current || isGeneratingAiPhotos) return;
     const availableSlots = MAX_TOTAL_PHOTOS - allPhotos.length;
     if (e.target.files && availableSlots > 0) {
+      photoOperationLock.current = true;
       setIsUploading(true);
       try {
         const newFiles = Array.from(e.target.files).slice(0, availableSlots);
@@ -563,10 +610,16 @@ const DiaryCreateForm = ({ date }: DiaryCreateFormProps) => {
         });
 
         const newUserPhotos = await Promise.all(newUserPhotosPromises);
-
-        setAllPhotos(prev => [...prev, ...newUserPhotos]);
+        if (!mountedRef.current || sessionRef.current !== session) {
+          newUserPhotos.forEach(photo => URL.revokeObjectURL(photo.url));
+          return;
+        }
+        setAllPhotos(prev => [...prev, ...newUserPhotos.slice(0, MAX_TOTAL_PHOTOS - prev.length)]);
       } finally {
-        setIsUploading(false);
+        if (mountedRef.current && sessionRef.current === session) {
+          photoOperationLock.current = false;
+          setIsUploading(false);
+        }
       }
     }
     if (fileInputRef.current) {
@@ -579,14 +632,14 @@ const DiaryCreateForm = ({ date }: DiaryCreateFormProps) => {
     setIsPreviewModalOpen(true);
   };
 
-  const handleSelectDate = (nextDate: string) => {
-    setSelectedDate(nextDate);
+  const handleSelectDate = async (nextDate: string) => {
+    draft.setNotice(null);
+    if (isSubmitting || isUploading || isGeneratingAiPhotos) return;
+    if (nextDate === selectedDate) { setIsDatePickerOpen(false); return; }
+    if (!await draft.changeDate(nextDate)) return;
     setDisplayMonth(startOfMonth(parseRouteDate(nextDate)));
     setIsDatePickerOpen(false);
-
-    if (typeof window !== 'undefined') {
-      window.history.replaceState(null, '', `/diary/new/${nextDate}`);
-    }
+    window.history.replaceState({ diaryDraftGuard: window.history.state?.diaryDraftGuard, diaryDraftHasPrevious: window.history.state?.diaryDraftHasPrevious, diaryDraftPreviousDocument: window.history.state?.diaryDraftPreviousDocument }, '', `/diary/new/${nextDate}`);
   };
 
   const removePhoto = (photoToRemove: UnifiedPhoto) => {
@@ -631,6 +684,16 @@ const DiaryCreateForm = ({ date }: DiaryCreateFormProps) => {
 
 
 
+  if (draft.pageSuspended || draft.accountUncertain) {
+    return (
+      <div className="flex h-screen flex-col items-center justify-center gap-3 bg-white text-sm dark:bg-black dark:text-white">
+        <p role="status">{draft.availability === 'error' ? '작성 여부를 확인하지 못했어요.' : '작성 여부를 확인하는 중이에요.'}</p>
+        {draft.availability === 'error' && draft.ownerMatches && <button onClick={() => void draft.retry()}>다시 불러오기</button>}
+        <button onClick={close}>닫기</button>
+      </div>
+    );
+  }
+
   return (
     <div className="flex flex-col h-screen bg-white dark:bg-black">
         <header
@@ -640,7 +703,8 @@ const DiaryCreateForm = ({ date }: DiaryCreateFormProps) => {
             }`}
         >
             <button
-                onClick={() => router.back()}
+                onClick={close}
+                aria-label="닫기"
                 className="cursor-pointer dark:text-white"
             >
                 <X size={24} />
@@ -650,8 +714,8 @@ const DiaryCreateForm = ({ date }: DiaryCreateFormProps) => {
             </h1>
             <button
                 ref={completeButtonRef}
-                onClick={handleSubmit(onSubmit)}
-                disabled={isSubmitting}
+                onClick={submit}
+                disabled={!canEdit || modalOpen || draft.availability !== 'ready' || isUploading || isGeneratingAiPhotos}
                 className="font-semibold text-blue-500 disabled:text-gray-400 dark:disabled:text-gray-600 cursor-pointer"
             >
                 {'완료'}
@@ -659,12 +723,27 @@ const DiaryCreateForm = ({ date }: DiaryCreateFormProps) => {
         </header>
 
         <main className="flex flex-grow flex-col overflow-y-auto px-4 pb-[calc(5.25rem_+_env(safe-area-inset-bottom))] pt-[4.5rem] text-black dark:text-white xl:p-4">
+            {draft.availability === 'checking' && !draft.initialized && (
+                <p role="status" className="my-3 text-sm text-gray-500">작성 여부를 확인하는 중이에요.</p>
+            )}
+            {draft.availability === 'error' && (
+                <div role="alert" className="my-3 text-sm text-red-500">
+                    <p>작성 여부를 확인하지 못했어요.</p>
+                    {draft.ownerMatches && <button type="button" onClick={() => void draft.retry()}>다시 불러오기</button>}
+                </div>
+            )}
+            {draft.availability === 'occupied' && (
+                <p role="alert" className="my-3 text-sm text-gray-600 dark:text-gray-400">이미 작성한 날짜예요. 다른 날짜를 선택해 주세요.</p>
+            )}
+            {draft.notice && !isDatePickerOpen && <p role="alert" className="my-3 text-sm text-red-500">{draft.notice}</p>}
+            {draft.restored && <p role="status" className="my-3 text-sm text-gray-500">임시저장한 내용을 불러왔어요. 사진은 다시 선택해 주세요.</p>}
             <div className="flex items-center space-x-3 pb-2">
                 {/* 고정 버튼 영역 */}
                 <button
                     ref={aiPhotoButtonRef}
                     onClick={handleOpenAiCharacterModal}
                     disabled={
+                        !canEdit || draft.availability !== 'ready' ||
                         isGeneratingAiPhotos ||
                         isUploading ||
                         remainingRequests === null ||
@@ -688,7 +767,7 @@ const DiaryCreateForm = ({ date }: DiaryCreateFormProps) => {
 
                 <button
                     onClick={() => fileInputRef.current?.click()}
-                    disabled={totalPhotosCount >= MAX_TOTAL_PHOTOS || isUploading}
+                    disabled={!canEdit || totalPhotosCount >= MAX_TOTAL_PHOTOS || isUploading || isGeneratingAiPhotos}
                     className="flex-shrink-0 w-16 h-16 sm:w-20 sm:h-20 md:w-24 md:h-24 border-2 border-dashed rounded-md flex flex-col justify-center items-center text-gray-400 hover:bg-gray-100 cursor-pointer disabled:cursor-not-allowed disabled:bg-gray-200 dark:text-gray-500 dark:hover:bg-gray-800 dark:disabled:bg-gray-700 dark:border-gray-600"
                 >
                     {isUploading ? (
@@ -707,6 +786,7 @@ const DiaryCreateForm = ({ date }: DiaryCreateFormProps) => {
                     accept="image/jpeg,image/png,image/gif,image/webp,image/bmp,image/svg+xml"
                     ref={fileInputRef}
                     onChange={handlePhotoUpload}
+                    disabled={!canEdit}
                     className="hidden"
                 />
 
@@ -716,7 +796,7 @@ const DiaryCreateForm = ({ date }: DiaryCreateFormProps) => {
                         as="div"
                         axis="x"
                         values={allPhotos}
-                        onReorder={setAllPhotos}
+                        onReorder={photos => { if (canEdit) setAllPhotos(photos); }}
                         className="flex"
                     >
                         {allPhotos.map((photo, index) => {
@@ -727,7 +807,7 @@ const DiaryCreateForm = ({ date }: DiaryCreateFormProps) => {
                                     key={photo.id}
                                     photo={photo}
                                     isCover={isCover}
-                                    onRemove={removePhoto}
+                                    onRemove={photo => { if (canEdit) removePhoto(photo); }}
                                     onClick={handleImageClick}
                                     onDragStart={handleDragStart}
                                     onDragEnd={handleDragEnd}
@@ -752,6 +832,7 @@ const DiaryCreateForm = ({ date }: DiaryCreateFormProps) => {
                 <div className="flex-grow" />
                 <button
                     onClick={() => setIsPrivacyModalOpen(true)}
+                    disabled={!canEdit}
                     className="flex items-center space-x-1 text-sm text-gray-600 dark:text-gray-400 cursor-pointer"
                 >
                     {PrivacyIcon}
@@ -762,7 +843,11 @@ const DiaryCreateForm = ({ date }: DiaryCreateFormProps) => {
             <div className="mb-4 flex items-center text-sm text-gray-500">
                 <button
                     type="button"
-                    onClick={() => setIsDatePickerOpen(true)}
+                    onClick={() => {
+                      setMonthAvailabilityStatusByMonth({});
+                      setIsDatePickerOpen(true);
+                    }}
+                    disabled={!draft.ownerMatches || isSubmitting || isUploading || isGeneratingAiPhotos || draft.moving || draft.availability === 'checking' || draft.availability === 'error'}
                     aria-haspopup="dialog"
                     className="flex items-center gap-2 cursor-pointer rounded-md px-2 py-1 hover:bg-gray-100 dark:hover:bg-gray-800"
                 >
@@ -773,19 +858,25 @@ const DiaryCreateForm = ({ date }: DiaryCreateFormProps) => {
             </div>
 
             <form
-                onSubmit={handleSubmit(onSubmit)}
+                onSubmit={event => { event.preventDefault(); submit(); }}
                 className="space-y-4 flex flex-col"
             >
                 <TextareaAutosize
-                    {...register('content')}
+                    value={contentValue}
+                    disabled={!canEdit}
+                    onChange={event => {
+                      setContentError(null);
+                      if (event.target.value.length > 500) alert('일기는 500자까지만 입력 가능합니다.');
+                      draft.change({ content: event.target.value });
+                    }}
                     className="w-full p-2 border-2 border-gray-200 dark:border-gray-700 bg-transparent focus:ring-0 placeholder-gray-400 dark:placeholder-gray-500 text-black dark:text-white flex-grow rounded-md resize-none"
                     placeholder="오늘의 하루를 기록해보세요..."
                     minRows={5}
                 />
                 <div className="flex min-h-5 items-center justify-between gap-4 text-sm">
-                    {errors.content ? (
+                    {contentError ? (
                         <p className="min-w-0 flex-1 text-red-500">
-                            {errors.content.message}
+                            {contentError}
                         </p>
                     ) : (
                         <span className="min-w-0 flex-1" aria-hidden="true" />
@@ -825,7 +916,7 @@ const DiaryCreateForm = ({ date }: DiaryCreateFormProps) => {
                         <div className="flex items-center justify-between mb-6">
                             <button
                                 type="button"
-                                onClick={() => setDisplayMonth(prev => subMonths(prev, 1))}
+                                onClick={() => { setMonthAvailabilityStatusByMonth({}); setDisplayMonth(prev => subMonths(prev, 1)); }}
                                 className="rounded-full p-2 hover:bg-gray-100 dark:hover:bg-gray-700 cursor-pointer"
                             >
                                 <ChevronLeft size={20} />
@@ -837,7 +928,7 @@ const DiaryCreateForm = ({ date }: DiaryCreateFormProps) => {
                             </div>
                             <button
                                 type="button"
-                                onClick={() => setDisplayMonth(prev => addMonths(prev, 1))}
+                                onClick={() => { setMonthAvailabilityStatusByMonth({}); setDisplayMonth(prev => addMonths(prev, 1)); }}
                                 disabled={!canGoNextMonth}
                                 className="rounded-full p-2 hover:bg-gray-100 disabled:opacity-30 disabled:cursor-not-allowed dark:hover:bg-gray-700 cursor-pointer"
                             >
@@ -862,6 +953,7 @@ const DiaryCreateForm = ({ date }: DiaryCreateFormProps) => {
                                 const isOccupied =
                                     occupiedDates.includes(dayKey) && !isSelected;
                                 const isDisabled =
+                                    draft.moving ||
                                     !isCurrentMonth ||
                                     isFutureDate ||
                                     isOccupied ||
@@ -894,6 +986,8 @@ const DiaryCreateForm = ({ date }: DiaryCreateFormProps) => {
                             })}
                         </div>
 
+                        {draft.notice && <p role="alert" className="mt-4 text-center text-sm text-red-500">{draft.notice}</p>}
+                        {draft.moving && <p role="status" className="mt-4 text-center text-sm text-gray-500">작성된 날짜를 확인하는 중...</p>}
                         {isLoadingOccupiedDates && (
                             <p className="mt-4 text-center text-sm text-gray-500">
                                 작성된 날짜를 확인하는 중...
@@ -907,7 +1001,7 @@ const DiaryCreateForm = ({ date }: DiaryCreateFormProps) => {
                                 <button
                                     type="button"
                                     onClick={() => {
-                                      void loadMonthAvailability(displayMonth, monthKey);
+                                      setMonthRetry(value => value + 1);
                                     }}
                                     className="mt-2 text-sm font-medium text-blue-500 cursor-pointer"
                                 >
@@ -942,6 +1036,8 @@ const DiaryCreateForm = ({ date }: DiaryCreateFormProps) => {
                             {PRIVACY_OPTIONS.map(option => (
                                 <button
                                     key={option.value}
+                                    type="button"
+                                    disabled={!canEdit}
                                     onClick={() => {
                                         setPrivacy(option.value);
                                         setIsPrivacyModalOpen(false);

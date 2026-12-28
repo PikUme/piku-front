@@ -20,6 +20,13 @@ const withPWA = require('next-pwa')({
   ],
   runtimeCaching: [
     {
+      urlPattern: ({ request, url }: { request: Request; url: URL }) =>
+        request.method === 'GET' &&
+        request.headers.get('Cache-Control')?.includes('no-store') === true &&
+        (/\/auth\/me$/.test(url.pathname) || /\/diary\/user\/[^/]+\/monthly$/.test(url.pathname)),
+      handler: 'NetworkOnly',
+    },
+    {
       urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
       handler: 'CacheFirst',
       options: {
