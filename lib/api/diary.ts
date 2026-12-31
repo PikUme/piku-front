@@ -26,7 +26,14 @@ export interface DiaryCreateRequest {
   photos?: File[];
 }
 
-export const createDiary = async (diaryData: DiaryCreateRequest) => {
+const requireAuthorId = (userId: string) => {
+  if (typeof userId !== 'string' || !userId.trim()) {
+    throw new Error('인증 계정을 확인할 수 없습니다.');
+  }
+};
+
+export const createDiary = async (diaryData: DiaryCreateRequest, expectedUserId: string) => {
+  requireAuthorId(expectedUserId);
   const formData = new FormData();
 
   // DiaryDTO를 JSON 문자열로 변환하여 추가
@@ -40,10 +47,14 @@ export const createDiary = async (diaryData: DiaryCreateRequest) => {
   }
 
   const response = await api.post('/diary', formData, {
+    expectedUserId,
     headers: {
       'Content-Type': 'multipart/form-data',
     },
   });
+  if (response.status !== 201) {
+    throw new Error('일기 등록 결과를 확인할 수 없습니다.');
+  }
   return response.data;
 };
 
@@ -66,15 +77,17 @@ export const getRemainingAiRequests = async (): Promise<number> => {
 export const generateAiPhotos = async (
   content: string,
   characterId: number,
+  expectedUserId: string,
 ) => {
   if (!content || content.trim().length === 0) {
     return null;
   }
 
+  requireAuthorId(expectedUserId);
   const photo = await api.post('/diary/ai/generate', {
     content,
     characterId,
-  });
+  }, { expectedUserId });
   return photo.data;
 };
 
@@ -108,15 +121,23 @@ export const getUserGallery = async (
 export const getMonthlyDiaries = async (
   userId: string,
   year: number,
-  month: number
+  month: number,
+  options?: { fresh?: boolean; signal?: AbortSignal },
 ): Promise<CalendarDiaryResponseDTO[]> => {
   try {
-    const response = await api.get(
-      `/diary/user/${userId}/monthly?year=${year}&month=${month}`
-    );
+    const url = `/diary/user/${userId}/monthly?year=${year}&month=${month}`;
+    const response = options?.fresh || options?.signal
+      ? await api.get(url, {
+          ...(options.fresh ? { headers: { 'Cache-Control': 'no-cache, no-store' }, guardFreshAuth: true } : {}),
+          ...(options.signal ? { signal: options.signal } : {}),
+        })
+      : await api.get(url);
+    if (options?.fresh && (response.status !== 200 || !Array.isArray(response.data))) {
+      throw new Error('일기 작성 여부를 확인할 수 없습니다.');
+    }
     return response.data;
   } catch (error) {
-    console.error('Error fetching monthly diaries:', error);
+    if (!options?.fresh && !options?.signal) console.error('Error fetching monthly diaries:', error);
     throw error;
   }
 };

@@ -105,6 +105,15 @@ describe('auth API', () => {
   });
 });
 
+describe('초안 인증 API', () => {
+  beforeEach(() => vi.clearAllMocks());
+  it('초안 본인 확인은 캐시를 우회하고 잘못된 응답을 거부한다', async () => {
+    mockGet.mockResolvedValueOnce({ status: 200, data: { user: { id: '' } } });
+    await expect(getCurrentUser({ fresh: true })).rejects.toThrow('인증 계정');
+    expect(mockGet).toHaveBeenCalledWith('/auth/me', { headers: { 'Cache-Control': 'no-cache, no-store' }, guardFreshAuth: true });
+  });
+});
+
 describe('회원가입 성공 응답 계약', () => {
   const data = {
     email: 'test@example.com', password: 'Password1!', nickname: 'tester',
