@@ -1,4 +1,5 @@
-import { act, renderHook, waitFor } from '@testing-library/react';
+import { act, render, renderHook, screen, waitFor } from '@testing-library/react';
+import { useLayoutEffect, useRef } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useDiaryShare } from '../useDiaryShare';
 import type { PrivacyStatus } from '@/types/diary';
@@ -84,6 +85,31 @@ describe('useDiaryShare', () => {
     expect(result.current.isOpen).toBe(false);
     act(() => result.current.open());
     expect(result.current.isOpen).toBe(false);
+  });
+
+  it('공개 일기의 버튼이 커밋된 직후 공유를 열어도 key 초기화로 닫히지 않는다', () => {
+    function ShareButton({ id, status }: { id: number; status: PrivacyStatus }) {
+      const controller = useDiaryShare(id, status);
+      return (
+        <>
+          {controller.visible && <button onClick={() => controller.open()}>공유</button>}
+          {controller.isOpen && <div>공유 선택 열림</div>}
+        </>
+      );
+    }
+
+    function LayoutClick({ id, status }: { id: number; status: PrivacyStatus }) {
+      const container = useRef<HTMLDivElement>(null);
+      useLayoutEffect(() => {
+        // 버튼이 커밋된 직후, passive effect보다 먼저 클릭하는 상황을 재현한다.
+        container.current?.querySelector('button')?.click();
+      }, [id, status]);
+      return <div ref={container}><ShareButton id={id} status={status} /></div>;
+    }
+
+    const { rerender } = render(<LayoutClick id={0} status="PRIVATE" />);
+    rerender(<LayoutClick id={42} status="PUBLIC" />);
+    expect(screen.getByText('공유 선택 열림')).toBeInTheDocument();
   });
 
   it('공유 payload를 동기적으로 한 번 전달하고 성공 안내는 만들지 않는다', async () => {
