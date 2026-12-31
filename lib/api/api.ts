@@ -52,7 +52,13 @@ api.interceptors.response.use(
       _retry?: boolean;
     };
 
-    // 403 에러인 경우 인증 실패 처리
+    // 가입 요청의 403은 로그인 세션 실패로 처리하지 않는다.
+    if (error.response?.status === 403 && originalRequest?.url === '/auth/signup'
+      && originalRequest.method?.toLowerCase() === 'post') {
+      return Promise.reject(error);
+    }
+
+    // 그 밖의 403은 기존 인증 실패 처리를 따른다.
     if (error.response?.status === 403) {
       await handleAuthFailure();
       return Promise.reject(error);
@@ -61,6 +67,7 @@ api.interceptors.response.use(
     // 401 에러이고, 재시도한 요청이 아닐 경우
     if (error.response?.status === 401 && !originalRequest._retry &&
       originalRequest.url !== '/auth/login' &&
+      originalRequest.url !== '/auth/signup' &&
       originalRequest.url !== '/auth/reissue') {
 
       originalRequest._retry = true;

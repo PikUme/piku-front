@@ -16,6 +16,7 @@ const MobileView = ({
   nextStep,
   handleSubmit,
   isLoading,
+  isSubmitting,
   isEmailVerified,
   isVerificationSent,
   handleSendVerification,
@@ -57,6 +58,7 @@ const MobileView = ({
             emailDomains={emailDomains}
             isSendingVerification={isSendingVerification}
           isLoading={isLoading}
+          isSubmitting={isSubmitting}
           isVerifyingCode={isVerifyingCode}
           resendSeconds={resendSeconds}
           codeSeconds={codeSeconds}

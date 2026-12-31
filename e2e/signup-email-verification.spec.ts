@@ -100,9 +100,13 @@ test('mock API로 이메일 인증 후 가입하고 토큰을 가입 요청에�
   await fillSignupInputs(page);
   await page.getByAltText('캐릭터 CAT').click();
 
-  await page.getByLabel('이용약관 동의').check();
+  await page.getByLabel('개인정보 취급방침 동의').check();
   await expect(page.getByRole('button', { name: '회원 가입' })).toBeDisabled();
   expect(calls.filter(call => call.path === '/api/auth/signup')).toHaveLength(0);
+  await page.getByLabel('모두 동의').check();
+  await expect(page.getByRole('button', { name: '회원 가입' })).toBeEnabled();
+  await page.getByLabel('이용약관 동의').uncheck();
+  await expect(page.getByRole('button', { name: '회원 가입' })).toBeDisabled();
   await page.getByLabel('모두 동의').check();
   await page.getByLabel('개인정보 취급방침 동의').uncheck();
   await expect(page.getByRole('button', { name: '회원 가입' })).toBeDisabled();
@@ -461,4 +465,305 @@ test('mock RATE_LIMITED 응답의 resendAvailableAt만 재전송 카운트다운
   await page.getByRole('button', { name: '전송' }).click();
   await expect(page.getByRole('button', { name: /재전송 \(\d+초\)/ })).toBeDisabled();
   await expect(page.getByText('잠시 후 다시 시도해주세요.')).toBeVisible();
+});
+
+for (const stage of ['send', 'verify', 'reserve'] as const) {
+  test(stage + ' 대기 중에도 키보드로 동의하고 본문을 볼 수 있다', async ({ page }) => {
+    await mockAuthApi(page);
+    let release!: () => void;
+    let requested!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const started = new Promise<void>(resolve => { requested = resolve; });
+    const path = stage === 'send' ? '**/api/auth/send-verification/sign-up'
+      : stage === 'verify' ? '**/api/auth/verify-code' : '**/api/auth/signup/nickname-reservations';
+    await page.route(path, async route => {
+      requested();
+      await gate;
+      await route.fallback();
+    });
+    await page.goto('/signup');
+    if (stage === 'send') {
+      await page.getByPlaceholder('이메일을 입력해주세요').fill('signup@example.test');
+      await page.getByRole('button', { name: '전송' }).click();
+    } else if (stage === 'verify') {
+      await page.getByPlaceholder('이메일을 입력해주세요').fill('signup@example.test');
+      await page.getByRole('button', { name: '전송' }).click();
+      await page.getByPlaceholder('인증코드를 입력하세요').fill('123456');
+      await page.getByRole('button', { name: '인증' }).click();
+    } else {
+      await sendAndVerify(page);
+      await page.getByPlaceholder('닉네임을 입력해주세요').fill('브라우저테스터');
+      await page.getByRole('button', { name: '중복확인' }).click();
+    }
+    await started;
+    try {
+      const all = page.getByLabel('모두 동의');
+      const terms = page.getByLabel('이용약관 동의');
+      const privacy = page.getByLabel('개인정보 취급방침 동의');
+      const views = page.getByRole('button', { name: '보기' });
+      const tabTo = async (target: ReturnType<Page['getByRole']>, reverse = false) => {
+        for (let attempt = 0; attempt < 40; attempt += 1) {
+          if (await target.evaluate(element => element === document.activeElement)) return;
+          await page.keyboard.press(reverse ? 'Shift+Tab' : 'Tab');
+        }
+        await expect(target).toBeFocused();
+      };
+      await tabTo(all);
+      await page.keyboard.press('Space');
+      await expect(terms).toBeChecked();
+      await expect(privacy).toBeChecked();
+      await page.keyboard.press('Tab');
+      await expect(terms).toBeFocused();
+      await page.keyboard.press('Space');
+      await expect(terms).not.toBeChecked();
+      await expect(privacy).toBeChecked();
+      await page.keyboard.press('Tab');
+      await expect(views.nth(0)).toBeFocused();
+      await page.keyboard.press('Tab');
+      await expect(privacy).toBeFocused();
+      await page.keyboard.press('Space');
+      await expect(privacy).not.toBeChecked();
+      await page.keyboard.press('Tab');
+      await expect(views.nth(1)).toBeFocused();
+      await page.keyboard.press('Shift+Tab');
+      await expect(privacy).toBeFocused();
+      await page.keyboard.press('Shift+Tab');
+      await expect(views.nth(0)).toBeFocused();
+
+      for (const index of [0, 1]) {
+        await tabTo(views.nth(index));
+        await page.keyboard.press('Enter');
+        const title = index === 0 ? '이용약관' : '개인정보 처리방침';
+        const dialog = page.getByRole('dialog', { name: title });
+        const content = dialog.getByRole('region', { name: title });
+        const closeIcon = dialog.getByRole('button', { name: '약관 창 닫기' });
+        const close = dialog.getByRole('button', { name: '닫기', exact: true });
+        const agree = dialog.getByRole('button', { name: '동의' });
+        await expect(dialog).toBeVisible();
+        await expect(content).toBeFocused();
+        await page.keyboard.press('PageDown');
+        await expect.poll(() => content.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
+        await page.keyboard.press('Shift+Tab');
+        await expect(closeIcon).toBeFocused();
+        await page.keyboard.press('Shift+Tab');
+        await expect(agree).toBeFocused();
+        await page.keyboard.press('Tab');
+        await expect(closeIcon).toBeFocused();
+        await page.keyboard.press('Tab');
+        await expect(content).toBeFocused();
+        await page.keyboard.press('Tab');
+        await expect(close).toBeFocused();
+        await page.keyboard.press('Enter');
+        await expect(dialog).toHaveCount(0);
+        await expect(views.nth(index)).toBeFocused();
+        await page.keyboard.press('Enter');
+        await expect(content).toBeFocused();
+        await page.keyboard.press('Shift+Tab');
+        await expect(closeIcon).toBeFocused();
+        await page.keyboard.press('Shift+Tab');
+        await expect(agree).toBeFocused();
+        await page.keyboard.press('Enter');
+        await expect(dialog).toHaveCount(0);
+        await expect(views.nth(index)).toBeFocused();
+        await expect(index === 0 ? terms : privacy).toBeChecked();
+      }
+      await expect(all).toBeChecked();
+    } finally {
+      release();
+    }
+  });
+}
+
+test('가입 401은 재발급 없이 한 번만 요청하고 인증을 유지한다', async ({ page }) => {
+  await mockAuthApi(page);
+  const requests: string[] = [];
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname;
+    if (['/api/auth/signup', '/api/auth/reissue', '/api/auth/logout'].includes(path)) requests.push(path);
+  });
+  await page.route('**/api/auth/signup', route => route.fulfill({
+    status: 401,
+    contentType: 'application/problem+json',
+    body: JSON.stringify({
+      type: 'about:blank', title: 'Unauthorized', status: 401,
+      detail: '가입 요청을 확인해주세요.', instance: '/api/auth/signup',
+    }),
+  }));
+  await page.goto('/signup');
+  await sendAndVerify(page);
+  await fillSignupInputs(page);
+  await page.getByLabel('모두 동의').check();
+  await page.getByAltText('캐릭터 CAT').click();
+  await page.getByRole('button', { name: '회원 가입' }).click();
+  await expect(page.getByText('가입 요청을 확인해주세요.')).toBeVisible();
+  await expect(page).toHaveURL(/\/signup$/);
+  await expect(page.getByRole('button', { name: '회원 가입' })).toBeEnabled();
+  expect(requests).toEqual(['/api/auth/signup']);
+  expect(await page.evaluate(key => sessionStorage.getItem(key), verificationSnapshotKey))
+    .toContain(verified.emailVerificationToken);
+});
+
+test('가입 제출 중에는 약관 컨트롤을 잠그고 중복 요청을 막는다', async ({ page }) => {
+  await mockAuthApi(page);
+  let release!: () => void;
+  let requested!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const started = new Promise<void>(resolve => { requested = resolve; });
+  let attempts = 0;
+  await page.route('**/api/auth/signup', async route => {
+    attempts += 1;
+    requested();
+    await gate;
+    await route.fallback();
+  });
+  await page.goto('/signup');
+  await sendAndVerify(page);
+  await fillSignupInputs(page);
+  await page.getByLabel('모두 동의').check();
+  await page.getByAltText('캐릭터 CAT').click();
+  await page.getByRole('button', { name: '회원 가입' }).click();
+  await started;
+  try {
+    await expect(page.getByLabel('모두 동의')).toBeDisabled();
+    await expect(page.getByLabel('이용약관 동의')).toBeDisabled();
+    await expect(page.getByLabel('개인정보 취급방침 동의')).toBeDisabled();
+    for (const button of await page.getByRole('button', { name: '보기' }).all()) {
+      await expect(button).toBeDisabled();
+    }
+    await expect(page.getByRole('button', { name: '가입 중...' })).toBeDisabled();
+    expect(attempts).toBe(1);
+  } finally {
+    release();
+  }
+  await expect(page).toHaveURL(/\/login$/);
+  expect(attempts).toBe(1);
+});
+
+for (const response of [
+  { status: 204, contentType: 'application/json', body: '' },
+  { status: 200, contentType: 'application/json', body: JSON.stringify({ message: '완료' }) },
+  { status: 201, contentType: 'text/plain', body: JSON.stringify({ message: '완료' }) },
+  { status: 201, contentType: 'application/json; charset=UTF-8', body: JSON.stringify({ message: ' ' }) },
+]) {
+  test('가입 응답 ' + response.status + ' ' + response.contentType + ' 계약 불일치는 결과 불명으로 안내한다', async ({ page }) => {
+    await mockAuthApi(page);
+    let attempts = 0;
+    await page.route('**/api/auth/signup', route => {
+      attempts += 1;
+      return route.fulfill(response);
+    });
+    await page.goto('/signup');
+    await sendAndVerify(page);
+    await fillSignupInputs(page);
+    await page.getByLabel('모두 동의').check();
+    await page.getByAltText('캐릭터 CAT').click();
+    await page.getByRole('button', { name: '회원 가입' }).click();
+    await expect(page.getByText(/가입 결과를 확인하지 못했습니다/)).toBeVisible();
+    await expect(page).toHaveURL(/\/signup$/);
+    await expect(page.getByPlaceholder('닉네임을 입력해주세요')).toHaveValue('브라우저테스터');
+    await expect(page.getByRole('button', { name: '회원 가입' })).toBeEnabled();
+    expect(await page.evaluate(key => sessionStorage.getItem(key), verificationSnapshotKey))
+      .toContain(verified.emailVerificationToken);
+    expect(attempts).toBe(1);
+  });
+}
+
+test('가입 403은 로그아웃이나 갱신 없이 가입 화면에 오류를 표시한다', async ({ page }) => {
+  await mockAuthApi(page);
+  const requests: string[] = [];
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname;
+    if (['/api/auth/signup', '/api/auth/reissue', '/api/auth/logout'].includes(path)) requests.push(path);
+  });
+  await page.route('**/api/auth/signup', route => route.fulfill({
+    status: 403,
+    contentType: 'application/problem+json',
+    body: JSON.stringify({
+      type: 'about:blank', title: '가입 오류', status: 403,
+      detail: '가입 요청을 확인해주세요.', instance: '/api/auth/signup',
+    }),
+  }));
+  await page.goto('/signup');
+  await sendAndVerify(page);
+  await fillSignupInputs(page);
+  await page.getByLabel('모두 동의').check();
+  await page.getByAltText('캐릭터 CAT').click();
+  await page.getByRole('button', { name: '회원 가입' }).click();
+  await expect(page.getByText('가입 요청을 확인해주세요.')).toBeVisible();
+  await expect(page).toHaveURL(/\/signup$/);
+  await expect(page.getByRole('button', { name: '회원 가입' })).toBeEnabled();
+  expect(requests).toEqual(['/api/auth/signup']);
+  expect(await page.evaluate(key => sessionStorage.getItem(key), verificationSnapshotKey))
+    .toContain(verified.emailVerificationToken);
+});
+
+for (const index of [0, 1]) {
+  test('본문 ' + index + ' 동의는 해당 항목만 선택한다', async ({ page }) => {
+    const calls = await mockAuthApi(page);
+    await page.goto('/signup');
+    await sendAndVerify(page);
+    await fillSignupInputs(page);
+    await page.getByAltText('캐릭터 CAT').click();
+    const terms = page.getByLabel('이용약관 동의');
+    const privacy = page.getByLabel('개인정보 취급방침 동의');
+    const all = page.getByLabel('모두 동의');
+    await expect(terms).not.toBeChecked();
+    await expect(privacy).not.toBeChecked();
+    await page.getByRole('button', { name: '보기' }).nth(index).click();
+    await page.getByRole('button', { name: '동의', exact: true }).click();
+    await expect(index === 0 ? terms : privacy).toBeChecked();
+    await expect(index === 0 ? privacy : terms).not.toBeChecked();
+    await expect(all).not.toBeChecked();
+    await expect(page.getByRole('button', { name: '회원 가입' })).toBeDisabled();
+    expect(calls.filter(call => call.path === '/api/auth/signup')).toHaveLength(0);
+  });
+}
+
+for (const target of ['title', 'backdrop'] as const) {
+  test(target + ' 클릭 후에도 약관 창 안에서 키보드 이동과 닫기가 유지된다', async ({ page }) => {
+    await mockAuthApi(page);
+    await page.goto('/signup');
+    const trigger = page.getByRole('button', { name: '보기' }).first();
+    await trigger.click();
+    const dialog = page.getByRole('dialog', { name: '이용약관' });
+    const content = dialog.getByRole('region', { name: '이용약관' });
+    await expect(content).toBeFocused();
+    if (target === 'title') await dialog.getByRole('heading', { name: '이용약관' }).click();
+    else await page.mouse.click(5, 5);
+    await page.keyboard.press('Shift+Tab');
+    await expect.poll(() => dialog.evaluate(element => element.contains(document.activeElement))).toBe(true);
+    await page.keyboard.press('Tab');
+    await expect.poll(() => dialog.evaluate(element => element.contains(document.activeElement))).toBe(true);
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+  });
+}
+
+test('약관 본문을 마우스로 선택하고 닫기와 동의를 사용할 수 있다', async ({ page }) => {
+  await mockAuthApi(page);
+  await page.goto('/signup');
+  const trigger = page.getByRole('button', { name: '보기' }).first();
+  await trigger.click();
+  const dialog = page.getByRole('dialog', { name: '이용약관' });
+  const points = await dialog.locator('pre').evaluate(element => {
+    const text = element.firstChild!;
+    const start = text.textContent!.indexOf('이용약관');
+    const range = document.createRange();
+    range.setStart(text, start);
+    range.setEnd(text, start + 4);
+    const rect = range.getBoundingClientRect();
+    return { left: rect.left, right: rect.right, y: rect.top + rect.height / 2 };
+  });
+  await page.mouse.move(points.left + 1, points.y);
+  await page.mouse.down();
+  await page.mouse.move(points.right - 1, points.y, { steps: 8 });
+  await page.mouse.up();
+  await expect.poll(() => page.evaluate(() => window.getSelection()?.toString().trim().length ?? 0)).toBeGreaterThan(0);
+  await dialog.getByRole('button', { name: '닫기', exact: true }).click();
+  await expect(trigger).toBeFocused();
+  await trigger.click();
+  await dialog.getByRole('button', { name: '동의' }).click();
+  await expect(trigger).toBeFocused();
+  await expect(page.getByLabel('이용약관 동의')).toBeChecked();
 });

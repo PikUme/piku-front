@@ -22,6 +22,7 @@ export interface AuthFormProps {
   values: AuthValues;
   handleSubmit?: () => void;
   isLoading?: boolean;
+  isSubmitting?: boolean;
   isEmailVerified: boolean;
   isVerificationSent: boolean;
   handleSendVerification: () => void;

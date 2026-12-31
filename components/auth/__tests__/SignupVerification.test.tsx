@@ -43,7 +43,9 @@ describe('기존 회원가입 이메일 인증', () => {
     media.desktop = true;
     route.pathname = '/signup';
     vi.mocked(api.get).mockImplementation(async url => ({ data: url === '/auth/email-domains' ? ['gmail.com'] : [{ id: 1, type: 'CAT', displayImageUrl: '/cat.png' }] }));
-    post.mockImplementation(async url => ({ data: url === '/auth/send-verification/sign-up' ? sent : url === '/auth/verify-code' ? verified : { message: '회원가입 성공' } }));
+    post.mockImplementation(async url => url === '/auth/signup'
+      ? { status: 201, headers: { 'content-type': 'application/json; charset=UTF-8' }, data: { message: '회원가입 성공' } }
+      : { data: url === '/auth/send-verification/sign-up' ? sent : verified });
   });
   afterEach(() => {
     vi.useRealTimers();
@@ -110,35 +112,6 @@ describe('기존 회원가입 이메일 인증', () => {
     expect(screen.getByLabelText('개인정보 취급방침 동의')).not.toBeChecked();
     expect(post).toHaveBeenCalledTimes(postCountBeforeReload);
     expect(window.sessionStorage.getItem(verificationSnapshotKey)).not.toBeNull();
-  });
-
-  it('부분 동의와 전체 동의 후 해제는 가입을 막고 현재 선택 상태를 보낸다', async () => {
-    await act(async () => render(<SignupClient />));
-    await verifyEmail();
-    change('비밀번호를 입력해주세요', 'password1!');
-    change('비밀번호를 다시 입력해주세요', 'password1!');
-    change('닉네임을 입력해주세요', '테스터');
-    fireEvent.click(screen.getByAltText('캐릭터 CAT'));
-
-    fireEvent.click(screen.getByLabelText('이용약관 동의'));
-    expect(screen.getByRole('button', { name: '회원 가입' })).toBeDisabled();
-    expect(post.mock.calls.filter(([url]) => url === '/auth/signup')).toHaveLength(0);
-
-    fireEvent.click(screen.getByLabelText('모두 동의'));
-    fireEvent.click(screen.getByLabelText('개인정보 취급방침 동의'));
-    expect(screen.getByRole('button', { name: '회원 가입' })).toBeDisabled();
-    expect(post.mock.calls.filter(([url]) => url === '/auth/signup')).toHaveLength(0);
-
-    fireEvent.click(screen.getAllByRole('button', { name: '보기' })[1]);
-    expect(screen.getByRole('heading', { name: '개인정보 처리방침' })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: '동의' }));
-    expect(screen.getByLabelText('이용약관 동의')).toBeChecked();
-    expect(screen.getByLabelText('개인정보 취급방침 동의')).toBeChecked();
-
-    await act(async () => fireEvent.click(screen.getByRole('button', { name: '회원 가입' })));
-    expect(post).toHaveBeenCalledWith('/auth/signup', expect.objectContaining({
-      agreements: { terms: true, privacy: true },
-    }), { headers: { 'Cache-Control': 'no-store' } });
   });
 
   it('약관별 400 fieldErrors는 동의 영역에 표시하고 입력·인증을 유지해 수정 후 재제출한다', async () => {
@@ -336,7 +309,7 @@ describe('기존 회원가입 이메일 인증', () => {
     fireEvent.click(screen.getByRole('button', { name: '회원 가입' }));
     route.pathname = '/';
     await act(async () => view.rerender(<SignupClient />));
-    await act(async () => resolveSignup({ data: { message: '회원가입 성공' } }));
+    await act(async () => resolveSignup({ status: 201, headers: { 'content-type': 'application/json' }, data: { message: '회원가입 성공' } }));
 
     expect(push).not.toHaveBeenCalled();
     expect(screen.queryByText('회원가입 성공')).not.toBeInTheDocument();
@@ -668,6 +641,183 @@ describe('기존 회원가입 이메일 인증', () => {
     expect(screen.queryByRole('button', { name: /^(전송|재전송.*|인증)$/ })).not.toBeInTheDocument();
     await act(async () => vi.advanceTimersByTime(1000));
     expect(screen.getByRole('button', { name: '전송' })).toBeEnabled();
+  });
+
+  it.each(['terms', 'privacy'] as const)('%s 단독 선택과 전체 동의 후 해제 시 가입을 차단한다', async key => {
+    await act(async () => render(<SignupClient />));
+    await verifyEmail();
+    completeFields();
+    fireEvent.click(screen.getByAltText('캐릭터 CAT'));
+    const terms = screen.getByLabelText('이용약관 동의');
+    const privacy = screen.getByLabelText('개인정보 취급방침 동의');
+    const all = screen.getByLabelText('모두 동의');
+    const chosen = key === 'terms' ? terms : privacy;
+    const other = key === 'terms' ? privacy : terms;
+    expect(screen.getByRole('button', { name: '회원 가입' })).toBeEnabled();
+    fireEvent.click(all);
+    fireEvent.click(chosen);
+    expect(chosen).toBeChecked();
+    expect(other).not.toBeChecked();
+    expect(screen.getByRole('button', { name: '회원 가입' })).toBeDisabled();
+    fireEvent.click(other);
+    expect(screen.getByRole('button', { name: '회원 가입' })).toBeEnabled();
+    fireEvent.click(all);
+    fireEvent.click(all);
+    expect(terms).toBeChecked();
+    expect(privacy).toBeChecked();
+    fireEvent.click(chosen);
+    expect(chosen).not.toBeChecked();
+    expect(other).toBeChecked();
+    expect(screen.getByRole('button', { name: '회원 가입' })).toBeDisabled();
+    expect(post.mock.calls.filter(([url]) => url === '/auth/signup')).toHaveLength(0);
+    fireEvent.click(screen.getAllByRole('button', { name: '보기' })[key === 'terms' ? 0 : 1]);
+    fireEvent.click(screen.getByRole('button', { name: '닫기' }));
+    expect(chosen).not.toBeChecked();
+    expect(other).toBeChecked();
+    fireEvent.click(screen.getAllByRole('button', { name: '보기' })[key === 'terms' ? 0 : 1]);
+    fireEvent.click(screen.getByRole('button', { name: '동의' }));
+    expect(chosen).toBeChecked();
+    expect(other).toBeChecked();
+    expect(screen.getByRole('button', { name: '회원 가입' })).toBeEnabled();
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: '회원 가입' })));
+    expect(post).toHaveBeenCalledWith('/auth/signup', expect.objectContaining({
+      agreements: { terms: true, privacy: true },
+    }), { headers: { 'Cache-Control': 'no-store' } });
+  });
+
+  it.each(['terms', 'privacy'] as const)('%s 본문 동의는 해당 항목만 선택한다', async key => {
+    await act(async () => render(<SignupClient />));
+    await verifyEmail();
+    change('비밀번호를 입력해주세요', 'password1!');
+    change('비밀번호를 다시 입력해주세요', 'password1!');
+    change('닉네임을 입력해주세요', '테스터');
+    fireEvent.click(screen.getByAltText('캐릭터 CAT'));
+    const terms = screen.getByLabelText('이용약관 동의');
+    const privacy = screen.getByLabelText('개인정보 취급방침 동의');
+    const all = screen.getByLabelText('모두 동의');
+    for (const input of [terms, privacy, all]) expect(input).not.toBeChecked();
+    fireEvent.click(screen.getAllByRole('button', { name: '보기' })[key === 'terms' ? 0 : 1]);
+    fireEvent.click(screen.getByRole('button', { name: '동의' }));
+    expect(key === 'terms' ? terms : privacy).toBeChecked();
+    expect(key === 'terms' ? privacy : terms).not.toBeChecked();
+    expect(all).not.toBeChecked();
+    expect(screen.getByRole('button', { name: '회원 가입' })).toBeDisabled();
+    expect(post.mock.calls.filter(([url]) => url === '/auth/signup')).toHaveLength(0);
+  });
+
+  it('가입 403은 오류를 표시하고 가입 화면과 인증을 유지한다', async () => {
+    await act(async () => render(<SignupClient />));
+    await verifyEmail();
+    completeFields();
+    fireEvent.click(screen.getByAltText('캐릭터 CAT'));
+    post.mockRejectedValueOnce({ response: { status: 403, data: {
+      type: 'about:blank', title: '가입 오류', status: 403, detail: '가입 요청을 확인해주세요.', instance: '/api/auth/signup',
+    } } });
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: '회원 가입' })));
+    expect(screen.getByText('가입 요청을 확인해주세요.')).toBeInTheDocument();
+    expect(push).not.toHaveBeenCalled();
+    expect(route.pathname).toBe('/signup');
+    expect(window.sessionStorage.getItem(verificationSnapshotKey)).toContain(verified.emailVerificationToken);
+    expect(post.mock.calls.filter(([url]) => url === '/auth/signup')).toHaveLength(1);
+  });
+
+  it.each(['send', 'verify', 'reserve'] as const)('%s 대기 중 동의와 본문을 사용할 수 있다', async stage => {
+    let finish!: (value: unknown) => void;
+    const pending = new Promise(resolve => { finish = resolve; });
+    await act(async () => render(<SignupClient />));
+    if (stage === 'send') {
+      post.mockImplementationOnce(() => pending);
+      change('이메일을 입력해주세요', 'tester@gmail.com');
+      fireEvent.click(screen.getByRole('button', { name: '전송' }));
+    } else if (stage === 'verify') {
+      await sendCode();
+      post.mockImplementationOnce(() => pending);
+      change('인증코드를 입력하세요', '123456');
+      fireEvent.click(screen.getByRole('button', { name: '인증' }));
+    } else {
+      await verifyEmail();
+      change('닉네임을 입력해주세요', '테스터');
+      post.mockImplementationOnce(() => pending);
+      fireEvent.click(screen.getByRole('button', { name: '중복확인' }));
+    }
+    const all = screen.getByLabelText('모두 동의');
+    const terms = screen.getByLabelText('이용약관 동의');
+    const privacy = screen.getByLabelText('개인정보 취급방침 동의');
+    for (const element of [all, terms, privacy, ...screen.getAllByRole('button', { name: '보기' })]) {
+      expect(element).toBeEnabled();
+      element.focus();
+      expect(element).toHaveFocus();
+    }
+    fireEvent.click(all);
+    expect(terms).toBeChecked();
+    fireEvent.click(privacy);
+    fireEvent.click(screen.getAllByRole('button', { name: '보기' })[1]);
+    fireEvent.click(screen.getByRole('button', { name: '동의' }));
+    expect(terms).toBeChecked();
+    expect(privacy).toBeChecked();
+    await act(async () => finish({ data: stage === 'send' ? sent : stage === 'verify' ? verified : {
+      nickname: '테스터', expiresAt: '2026-09-28T09:10:00',
+    } }));
+  });
+
+  it('실제 가입 중에만 동의 항목과 보기 버튼을 잠그고 중복 제출을 막는다', async () => {
+    await act(async () => render(<SignupClient />));
+    await verifyEmail();
+    completeFields();
+    fireEvent.click(screen.getByAltText('캐릭터 CAT'));
+    let finish!: (value: unknown) => void;
+    post.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    fireEvent.click(screen.getByRole('button', { name: '회원 가입' }));
+    for (const element of [
+      screen.getByLabelText('모두 동의'), screen.getByLabelText('이용약관 동의'),
+      screen.getByLabelText('개인정보 취급방침 동의'), ...screen.getAllByRole('button', { name: '보기' }),
+    ]) expect(element).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: '가입 중...' }));
+    expect(post.mock.calls.filter(([url]) => url === '/auth/signup')).toHaveLength(1);
+    await act(async () => finish({ status: 201, headers: { 'content-type': 'application/json; charset=utf-8' }, data: { message: '성공' } }));
+    expect(push).toHaveBeenCalledWith('/login');
+  });
+
+  it.each([
+    ['204', { status: 204, headers: {}, data: '' }],
+    ['200', { status: 200, headers: { 'content-type': 'application/json' }, data: { message: '성공' } }],
+    ['201 빈 메시지', { status: 201, headers: { 'content-type': 'application/json' }, data: { message: '  ' } }],
+    ['201 잘못된 메시지', { status: 201, headers: { 'content-type': 'application/json' }, data: { message: 1 } }],
+    ['201 배열', { status: 201, headers: { 'content-type': 'application/json' }, data: [] }],
+    ['201 잘못된 미디어 타입', { status: 201, headers: { 'content-type': 'text/plain' }, data: { message: '성공' } }],
+    ['응답 유실', null],
+  ])('%s 응답은 결과 불명으로 안내하고 인증과 예약을 유지한다', async (_, response) => {
+    await act(async () => render(<SignupClient />));
+    await verifyEmail();
+    completeFields();
+    fireEvent.click(screen.getByAltText('캐릭터 CAT'));
+    post.mockResolvedValueOnce({ data: { nickname: '테스터', expiresAt: '2026-09-28T09:10:00' } });
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: '중복확인' })));
+    if (response) post.mockResolvedValueOnce(response);
+    else post.mockRejectedValueOnce(new Error('Network Error'));
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: '회원 가입' })));
+    expect(screen.getByText(/가입 결과를 확인하지 못했습니다/)).toBeInTheDocument();
+    expect(push).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: '회원 가입' })).toBeEnabled();
+    expect(screen.getByPlaceholderText('닉네임을 입력해주세요')).toHaveValue('테스터');
+    expect(screen.queryByRole('button', { name: '중복확인' })).not.toBeInTheDocument();
+    expect(window.sessionStorage.getItem(verificationSnapshotKey)).toContain(verified.emailVerificationToken);
+    expect(post.mock.calls.filter(([url]) => url === '/auth/signup')).toHaveLength(1);
+  });
+
+  it('가입 401은 오류를 안내하고 인증과 입력을 유지한다', async () => {
+    await act(async () => render(<SignupClient />));
+    await verifyEmail();
+    completeFields();
+    fireEvent.click(screen.getByAltText('캐릭터 CAT'));
+    post.mockRejectedValueOnce({ response: { status: 401, data: {
+      type: 'about:blank', title: '인증 오류', status: 401, detail: '가입 요청을 확인해주세요.', instance: '/api/auth/signup',
+    } } });
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: '회원 가입' })));
+    expect(screen.getByText('가입 요청을 확인해주세요.')).toBeInTheDocument();
+    expect(push).not.toHaveBeenCalled();
+    expect(window.sessionStorage.getItem(verificationSnapshotKey)).toContain(verified.emailVerificationToken);
+    expect(post.mock.calls.filter(([url]) => url === '/auth/signup')).toHaveLength(1);
   });
 
 });

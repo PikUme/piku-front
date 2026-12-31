@@ -104,3 +104,27 @@ describe('auth API', () => {
     );
   });
 });
+
+describe('회원가입 성공 응답 계약', () => {
+  const data = {
+    email: 'test@example.com', password: 'Password1!', nickname: 'tester',
+    character: '1', emailVerificationToken: 'token', agreements: { terms: true, privacy: true },
+  };
+
+  beforeEach(() => vi.clearAllMocks());
+
+  it.each([
+    [{ status: 201, headers: { 'content-type': 'application/json; charset=UTF-8' }, data: { message: '완료' } }, { message: '완료' }],
+    [{ status: 201, headers: { 'content-type': 'Application/JSON' }, data: { message: '완료' } }, { message: '완료' }],
+    [{ status: 200, headers: { 'content-type': 'application/json' }, data: { message: '완료' } }, null],
+    [{ status: 204, headers: {}, data: '' }, null],
+    [{ status: 201, headers: { 'content-type': 'application/problem+json' }, data: { message: '완료' } }, null],
+    [{ status: 201, headers: { 'content-type': 'application/json' }, data: { message: ' ' } }, null],
+    [{ status: 201, headers: { 'content-type': 'application/json' }, data: null }, null],
+  ])('응답 %j를 검사한다', async (response, expected) => {
+    mockPost.mockResolvedValueOnce(response);
+    const { signup } = await import('../auth');
+    await expect(signup(data)).resolves.toEqual(expected);
+    expect(mockPost).toHaveBeenCalledTimes(1);
+  });
+});

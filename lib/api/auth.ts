@@ -19,13 +19,20 @@ interface SignupData {
   agreements: Agreements;
 }
 
-export const signup = async (data: SignupData): Promise<MessageResponse> => {
+export const signup = async (data: SignupData): Promise<MessageResponse | null> => {
   const { character, ...rest } = data;
   const response = await api.post<MessageResponse>('/auth/signup', {
     ...rest,
     fixedCharacterId: Number(character),
   }, { headers: { 'Cache-Control': 'no-store' } });
-  return response.data;
+  const contentType = String(response.headers?.['content-type'] ?? '').split(';', 1)[0].trim().toLowerCase();
+  const body: unknown = response.data;
+  if (response.status !== 201 || contentType !== 'application/json'
+    || !body || typeof body !== 'object' || Array.isArray(body)
+    || !('message' in body) || typeof body.message !== 'string' || !body.message.trim()) {
+    return null;
+  }
+  return { message: body.message };
 };
 
 export const sendSignUpVerificationEmail = async (
