@@ -9,6 +9,35 @@ import {
 
 export const getAccessToken = (): string | null => getAuthSession().token;
 
+// JWT 서명을 검증하지 않는다. 세션 사이의 계정 불일치를 탐지하는 데만 사용한다.
+export const accessTokenSubject = (token: string | null): string | undefined => {
+  if (!token) return undefined;
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 3) return undefined;
+    const payload = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const bytes = Uint8Array.from(atob(payload), character => character.charCodeAt(0));
+    const subject: unknown = JSON.parse(new TextDecoder().decode(bytes)).sub;
+    return typeof subject === 'string' && subject.trim() ? subject : undefined;
+  } catch { return undefined; }
+};
+
+const storedUserId = (): string | undefined => {
+  try {
+    const stored = JSON.parse(localStorage.getItem('auth-storage') ?? 'null');
+    const id: unknown = stored?.state?.user?.id;
+    return stored?.state?.isLoggedIn && typeof id === 'string' && id.trim() ? id : undefined;
+  } catch { return undefined; }
+};
+
+export const sessionOwner = (session: AuthSession) => session.userId ?? storedUserId() ?? accessTokenSubject(session.token);
+
+export const hasMismatchedTokenOwner = (session: AuthSession) => {
+  const subject = accessTokenSubject(session.token);
+  const owner = sessionOwner(session);
+  return Boolean(subject && owner && subject !== owner);
+};
+
 const statusOf = (error: unknown) =>
   (error as { response?: { status?: number } } | null)?.response?.status;
 
@@ -35,6 +64,10 @@ export const handleAuthFailure = (expected = getAuthSession()): Promise<void> =>
 export const refreshAccessTokenWhileLocked = async (expected: AuthSession, forLogout = false): Promise<string> => {
     const current = getAuthSession();
     if (!current.token || !sameSession(expected, current) || (current.loggingOut && !forLogout)) throw new AuthSessionChangedError();
+    if (hasMismatchedTokenOwner(current)) {
+      if (!current.loggingOut) await clearCurrentSession(current);
+      throw new AuthSessionChangedError();
+    }
     // 다른 탭에서 같은 세션을 이미 갱신했다면 쿠키를 다시 소비하지 않는다.
     if (current.revision !== expected.revision || current.token !== expected.token) return current.token;
     if (current.failureId && current.failureId !== expected.failureId) throw new Error('인증 갱신 결과를 확인할 수 없습니다.');
@@ -54,7 +87,14 @@ export const refreshAccessTokenWhileLocked = async (expected: AuthSession, forLo
       const token = typeof header === 'string' && header.startsWith('Bearer ') ? header.slice(7).trim() : '';
       if (!token) throw new Error('인증 갱신 응답을 확인할 수 없습니다.');
       if (!sameSession(current, getAuthSession())) throw new AuthSessionChangedError();
-      writeAuthSession({ id: current.id, generation: current.generation, revision: current.revision + 1, token, ...(getAuthSession().loggingOut ? { loggingOut: true } : {}) });
+      const owner = sessionOwner(current);
+      const refreshedOwner = accessTokenSubject(token);
+      if (owner && ((refreshedOwner && refreshedOwner !== owner) ||
+          (accessTokenSubject(current.token) && !refreshedOwner))) {
+        if (!getAuthSession().loggingOut) await clearCurrentSession(current);
+        throw new AuthSessionChangedError();
+      }
+      writeAuthSession({ ...current, revision: current.revision + 1, token, uncertain: undefined, failureId: undefined, ...(getAuthSession().loggingOut ? { loggingOut: true } : {}) });
       return token;
     } catch (error) {
       if (!sameSession(current, getAuthSession())) throw error;

@@ -66,7 +66,8 @@ export const createSseSharedWorkerController = ({
   let session: AuthSession | undefined;
   const isOlderSession = (incoming?: AuthSession) => Boolean(incoming && session &&
     ((incoming.generation ?? 0) < (session.generation ?? 0) ||
-     (incoming.id === session.id && incoming.revision < session.revision)));
+     (incoming.id === session.id && (incoming.revision < session.revision ||
+       (session.loggingOut && !incoming.loggingOut)))));
   let serverUrl: string | null = null;
   let eventSource: SseEventSourceLike | null = null;
   let reconnectTimeout: ReturnType<typeof setTimeout> | null = null;
@@ -112,8 +113,9 @@ export const createSseSharedWorkerController = ({
 
   const adoptSession = (incoming?: AuthSession) => {
     if (!incoming || !session ||
-        (incoming.id === session.id && incoming.revision === session.revision)) return;
-    const accountChanged = incoming.id !== session.id;
+        (incoming.id === session.id && incoming.revision === session.revision &&
+         Boolean(incoming.loggingOut) === Boolean(session.loggingOut))) return;
+    const accountChanged = incoming.id !== session.id || Boolean(incoming.loggingOut) !== Boolean(session.loggingOut);
     isRefreshingToken = false;
     refreshPort = null;
     clearRefreshTimeout();
@@ -129,7 +131,7 @@ export const createSseSharedWorkerController = ({
     Array.from(ports.values()).some(({ clientId }) => clientId !== null);
 
   const connect = () => {
-    if (!token || !serverUrl || !hasConnectedPort() || isRefreshingToken) {
+    if (!token || session?.loggingOut || !serverUrl || !hasConnectedPort() || isRefreshingToken) {
       return;
     }
 
@@ -276,7 +278,7 @@ export const createSseSharedWorkerController = ({
         }
         if (!isOlderSession(message.session)) {
           adoptSession(message.session);
-          token = message.token;
+          token = message.session?.loggingOut ? null : message.token;
           session = message.session;
           serverUrl = message.serverUrl;
         }
@@ -286,7 +288,11 @@ export const createSseSharedWorkerController = ({
         connect();
         break;
       case 'VISIBILITY_VISIBLE':
-        if (message.token && !isOlderSession(message.session)) {
+        if (message.session?.loggingOut && !isOlderSession(message.session)) {
+          adoptSession(message.session);
+          session = message.session;
+          token = null;
+        } else if (message.token && !isOlderSession(message.session)) {
           adoptSession(message.session);
           token = message.token;
           session = message.session ?? session;
@@ -296,12 +302,19 @@ export const createSseSharedWorkerController = ({
         }
         connect();
         break;
+      case 'SESSION_CHANGED':
+        if (isOlderSession(message.session)) break;
+        adoptSession(message.session);
+        session = message.session;
+        token = message.session.loggingOut ? null : message.session.token;
+        connect();
+        break;
       case 'TOKEN_REFRESHED':
         if (isOlderSession(message.session)) break;
         if (message.session && session && message.session.id === session.id &&
             message.session.revision === session.revision) break;
         adoptSession(message.session);
-        token = message.token;
+        token = message.session?.loggingOut ? null : message.token;
         session = message.session ?? session;
         isRefreshingToken = false;
         refreshPort = null;

@@ -9,6 +9,7 @@ import {
   FriendshipStatus,
 } from '@/types/friend';
 import api from '@/lib/api/api';
+import { getAuthSession } from '@/lib/auth/sessionCoordinator';
 import type { OffsetPageResponse } from '@/types/api';
 
 const pendingFriendRequestByUserId = new Map<
@@ -34,7 +35,9 @@ export const getFriends = async (page: number, size: number): Promise<PaginatedF
 
 // 친구 요청
 export const sendFriendRequest = async (userId: string): Promise<FriendRequestResponseDto> => {
-  const pendingRequest = pendingFriendRequestByUserId.get(userId);
+  const session = getAuthSession();
+  const key = JSON.stringify([session.id, userId]);
+  const pendingRequest = pendingFriendRequestByUserId.get(key);
 
   if (pendingRequest) {
     return pendingRequest;
@@ -42,16 +45,19 @@ export const sendFriendRequest = async (userId: string): Promise<FriendRequestRe
 
   const requestData: FriendRequestDto = { toUserId: userId };
   const requestPromise = api
-    .post('/relation', requestData)
+    .post('/relation', requestData, ...(session.token ? [{
+      authSession: (({ token: _token, ...stamp }) => stamp)(session),
+      headers: { Authorization: `Bearer ${session.token}` },
+    }] : []))
     .then(response => response.data)
     .catch(error => {
       throw error;
     })
     .finally(() => {
-      pendingFriendRequestByUserId.delete(userId);
+      pendingFriendRequestByUserId.delete(key);
     });
 
-  pendingFriendRequestByUserId.set(userId, requestPromise);
+  pendingFriendRequestByUserId.set(key, requestPromise);
 
   return requestPromise;
 };

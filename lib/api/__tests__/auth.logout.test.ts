@@ -186,3 +186,45 @@ it('만료된 액세스 토큰은 같은 잠금에서 갱신 후 로그아웃하
   expect(localStorage.getItem('deviceId')).toBeNull();
   expect(localStorage.getItem(AUTH_TOKEN_KEY)).toBeNull();
 });
+
+
+it('잠금을 기다리는 동안 다른 탭이 사용자 상태를 지워도 로그아웃 소유자의 초안을 정리한다', async () => {
+  const { withAuthCookieLock, getAuthSession, getLogoutOwner } = await import('@/lib/auth/sessionCoordinator');
+  const location = { href: '' };
+  vi.stubGlobal('window', { dispatchEvent: vi.fn(), location, localStorage });
+  writeAuthSession(newAuthSession('access-a'));
+  localStorage.setItem('auth-storage', JSON.stringify({ state: { isLoggedIn: true, user: { id: 'a' } } }));
+  const own = drafts.diaryDraftKey('a', '2026-01-01'), other = drafts.diaryDraftKey('b', '2026-01-01');
+  localStorage.setItem(own, 'own'); localStorage.setItem(other, 'other');
+  let release!: () => void;
+  const held = withAuthCookieLock(() => new Promise<void>(resolve => { release = resolve; }));
+  await vi.waitFor(() => expect(release).toBeDefined());
+  vi.mocked(api.post).mockResolvedValueOnce({});
+  const leaving = logout();
+  expect(getLogoutOwner(getAuthSession())).toBe('a');
+  localStorage.removeItem('auth-storage');
+  release();
+  await held; await leaving;
+  expect(localStorage.getItem(own)).toBeNull();
+  expect(localStorage.getItem(other)).toBe('other');
+});
+
+it('중단된 로그아웃은 같은 세션만 잠금에서 마무리하고 새 로그인은 보존한다', async () => {
+  const { getAuthSession, markSessionLoggingOut } = await import('@/lib/auth/sessionCoordinator');
+  const { resumeInterruptedLogout } = await import('../auth');
+  const location = { href: '' };
+  vi.stubGlobal('window', { dispatchEvent: vi.fn(), location, localStorage });
+  writeAuthSession(newAuthSession('access-a'));
+  const old = getAuthSession();
+  markSessionLoggingOut(old, 'a');
+  const own = drafts.diaryDraftKey('a', '2026-01-01');
+  localStorage.setItem(own, 'own');
+  vi.mocked(api.post).mockResolvedValueOnce({});
+  await resumeInterruptedLogout(old);
+  expect(localStorage.getItem(own)).toBeNull();
+  expect(getAuthSession().token).toBeNull();
+  writeAuthSession(newAuthSession('access-b'));
+  await resumeInterruptedLogout(old);
+  expect(getAuthSession().token).toBe('access-b');
+  expect(api.post).toHaveBeenCalledTimes(1);
+});

@@ -3,6 +3,7 @@ import { AUTH_TOKEN_KEY } from '@/lib/constants';
 const SESSION_KEY = 'piku-auth-session-v1';
 const LOCK_NAME = 'piku-auth-cookie-v1';
 const LOGOUT_KEY = 'piku-auth-logout-v1:';
+const pendingLogouts = new Map<string, string | undefined>();
 
 export interface AuthSession {
   id: string;
@@ -12,6 +13,7 @@ export interface AuthSession {
   uncertain?: boolean;
   loggingOut?: boolean;
   failureId?: string;
+  userId?: string;
 }
 
 export class AuthSessionChangedError extends Error {
@@ -33,23 +35,35 @@ export const getAuthSession = (): AuthSession => {
       const session = JSON.parse(raw) as AuthSession;
       if (typeof session.id === 'string' && Number.isSafeInteger(session.revision) &&
           (typeof session.token === 'string' || session.token === null)) {
-        return { ...session, loggingOut: localStorage.getItem(LOGOUT_KEY + session.id) === '1' || undefined };
+        return { ...session, loggingOut: (pendingLogouts.has(session.id) || localStorage.getItem(LOGOUT_KEY + session.id) !== null) || undefined };
       }
     } catch { /* 손상된 상태는 이전 토큰으로 복구하지 않는다. */ }
     return { id: 'invalid', revision: 0, token: null };
   }
   return { id: 'legacy', revision: 0, token: localStorage.getItem(AUTH_TOKEN_KEY),
-    loggingOut: localStorage.getItem(LOGOUT_KEY + 'legacy') === '1' || undefined };
+    loggingOut: (pendingLogouts.has('legacy') || localStorage.getItem(LOGOUT_KEY + 'legacy') !== null) || undefined };
 };
 
 // 본체를 덮어쓰지 않는 세션별 표시다. 다른 탭의 새 로그인에는 영향을 주지 않는다.
-export const markSessionLoggingOut = (session: AuthSession) => {
-  localStorage.setItem(LOGOUT_KEY + session.id, '1');
+export const getLogoutOwner = (session: AuthSession): string | undefined => {
+  if (pendingLogouts.has(session.id)) return pendingLogouts.get(session.id);
+  try {
+    const value = JSON.parse(localStorage.getItem(LOGOUT_KEY + session.id) ?? 'null');
+    return typeof value?.userId === 'string' && value.userId.trim() ? value.userId : undefined;
+  } catch { return undefined; }
+};
+
+export const markSessionLoggingOut = (session: AuthSession, userId?: string) => {
+  const owner = getLogoutOwner(session) ?? userId;
+  pendingLogouts.set(session.id, owner);
+  try { localStorage.setItem(LOGOUT_KEY + session.id, JSON.stringify({ userId: owner })); } catch { /* 이 탭에서 로그아웃 의도를 유지한다. */ }
   window.dispatchEvent?.(new Event('piku-auth-session'));
 };
 
-export const clearSessionLogoutMark = (session: AuthSession) =>
-  localStorage.removeItem(LOGOUT_KEY + session.id);
+export const clearSessionLogoutMark = (session: AuthSession) => {
+  pendingLogouts.delete(session.id);
+  try { localStorage.removeItem(LOGOUT_KEY + session.id); } catch { /* 저장소 오류 */ }
+};
 
 export const sameSession = (a: AuthSession, b: AuthSession) =>
   a.id === b.id && (a.id !== 'legacy' || a.token === b.token || b.revision > a.revision);
@@ -57,15 +71,15 @@ export const sameSession = (a: AuthSession, b: AuthSession) =>
 export const writeAuthSession = (session: AuthSession) => {
   // 하나의 값을 세대와 토큰의 원자적인 기준으로 사용한다.
   const { loggingOut, ...stored } = session;
-  if (loggingOut) localStorage.setItem(LOGOUT_KEY + session.id, '1');
+  if (loggingOut && localStorage.getItem(LOGOUT_KEY + session.id) === null) markSessionLoggingOut(session);
   localStorage.setItem(SESSION_KEY, JSON.stringify(stored));
   if (session.token) localStorage.setItem(AUTH_TOKEN_KEY, session.token);
   else localStorage.removeItem(AUTH_TOKEN_KEY);
   window.dispatchEvent?.(new Event('piku-auth-session'));
 };
 
-export const newAuthSession = (token: string | null): AuthSession => ({
-  id: newId(), generation: (getAuthSession().generation ?? 0) + 1, revision: 0, token,
+export const newAuthSession = (token: string | null, userId?: string): AuthSession => ({
+  id: newId(), generation: (getAuthSession().generation ?? 0) + 1, revision: 0, token, ...(userId ? { userId } : {}),
 });
 
 export const getDeviceId = () =>

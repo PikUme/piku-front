@@ -86,7 +86,7 @@ const SSEInitializer = () => {
           const requestedSession = message.session ?? getAuthSession();
           refreshAccessToken(requestedSession)
             .then((newToken) => {
-              if (isMounted && sameSession(requestedSession, getAuthSession()) && getAccessToken() === newToken) {
+              if (isMounted && !getAuthSession().loggingOut && sameSession(requestedSession, getAuthSession()) && getAccessToken() === newToken) {
                 sharedWorkerConnection?.postTokenRefreshSucceeded(newToken, getAuthSession());
               }
             })
@@ -104,7 +104,7 @@ const SSEInitializer = () => {
     };
 
     const token = getAccessToken();
-    if (!token) return;
+    if (!token || getAuthSession().loggingOut) return;
 
     sharedWorkerConnection = createSseSharedWorkerConnection({
       token,
@@ -123,9 +123,10 @@ const SSEInitializer = () => {
       let workerSession = getAuthSession();
       const handleSessionChange = () => {
         const current = getAuthSession();
-        if (sameSession(workerSession, current) && workerSession.revision === current.revision) return;
+        if (sameSession(workerSession, current) && workerSession.revision === current.revision &&
+            Boolean(workerSession.loggingOut) === Boolean(current.loggingOut)) return;
         workerSession = current;
-        if (current.token) sharedWorkerConnection?.postTokenRefreshSucceeded(current.token, current);
+        sharedWorkerConnection?.postSessionChanged(current);
       };
       window.addEventListener('piku-auth-session', handleSessionChange);
       window.addEventListener('storage', handleSessionChange);
@@ -145,7 +146,7 @@ const SSEInitializer = () => {
 
     const connect = (token: string, connectionSession: AuthSession = getAuthSession()) => {
       // 언마운트 체크
-      if (!isMounted) return;
+      if (!isMounted || connectionSession.loggingOut || !connectionSession.token) return;
 
       // 중복 연결 방지
       if (eventSourceRef.current && eventSourceRef.current.readyState !== EventSource.CLOSED) {
@@ -168,7 +169,9 @@ const SSEInitializer = () => {
         transportErrorCountRef.current = 0;
       };
 
+      const source = eventSourceRef.current;
       eventSourceRef.current.onmessage = (event: any) => {
+        if (eventSourceRef.current !== source) return;
         if (isFirstMessage) {
           const count = parseInt(event.data, 10);
           if (!isNaN(count)) {
@@ -180,7 +183,6 @@ const SSEInitializer = () => {
         }
       };
 
-      const source = eventSourceRef.current;
       eventSourceRef.current.onerror = (event: unknown) => {
         if (eventSourceRef.current !== source) return;
         // 기존 연결 정리
@@ -240,12 +242,13 @@ const SSEInitializer = () => {
     let connectedSession = getAuthSession();
     const handleSessionChange = () => {
       const current = getAuthSession();
-      if (sameSession(connectedSession, current) && connectedSession.revision === current.revision) return;
+      if (sameSession(connectedSession, current) && connectedSession.revision === current.revision &&
+          Boolean(connectedSession.loggingOut) === Boolean(current.loggingOut)) return;
       connectedSession = current;
       eventSourceRef.current?.close();
       eventSourceRef.current = null;
       clearReconnectTimeout();
-      if (current.token) connect(current.token, current);
+      if (current.token && !current.loggingOut) connect(current.token, current);
     };
     window.addEventListener('piku-auth-session', handleSessionChange);
     window.addEventListener('storage', handleSessionChange);

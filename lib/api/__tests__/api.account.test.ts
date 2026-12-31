@@ -13,6 +13,111 @@ const success = (config: InternalAxiosRequestConfig) => ({
   config, status: 201, statusText: 'Created', headers: {}, data: { id: 1 },
 });
 
+const jwt = (sub: string) => `header.${btoa(JSON.stringify({ sub })).replace(/=/g, '')}.signature`;
+
+describe('갱신 쿠키의 계정 변경', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    useAuthStore.setState({ authStatus: 'anonymous', isLoggedIn: false, user: null });
+    localStorage.clear();
+  });
+
+  it.each(['new', 'legacy'] as const)('%s 세션의 일반 POST는 다른 계정 토큰으로 재시도하지 않는다', async kind => {
+    localStorage.clear();
+    if (kind === 'new') writeAuthSession(newAuthSession(jwt('a'), 'a'));
+    else localStorage.setItem(AUTH_TOKEN_KEY, jwt('a'));
+    useAuthStore.getState().login({ id: 'a', email: 'a@example.test', nickname: 'a', avatar: '' });
+    const a = diaryDraftKey('a', '2026-01-01');
+    const b = diaryDraftKey('b', '2026-01-01');
+    localStorage.setItem(a, 'draft-a');
+    localStorage.setItem(b, 'draft-b');
+    const location = { href: '' };
+    vi.stubGlobal('window', { localStorage, location, dispatchEvent: vi.fn() });
+    vi.spyOn(axios, 'post').mockResolvedValue({ headers: { authorization: `Bearer ${jwt('b')}` } });
+    const adapter = vi.fn(async (config: InternalAxiosRequestConfig) => {
+      throw { config, response: { status: 401 } };
+    });
+    await expect(api.post('/friends', { target: 'x' }, { adapter })).rejects.toThrow('인증 계정');
+    expect(adapter).toHaveBeenCalledTimes(1);
+    expect(localStorage.getItem(AUTH_TOKEN_KEY)).toBeNull();
+    expect(useAuthStore.getState().user).toBeNull();
+    expect(location.href).toBe('/login');
+    expect(localStorage.getItem(a)).toBe('draft-a');
+    expect(localStorage.getItem(b)).toBe('draft-b');
+  });
+
+  it('새 세션의 본인 조회가 다른 계정을 반환하면 초안을 보존하고 로그인을 요구한다', async () => {
+    localStorage.clear();
+    writeAuthSession(newAuthSession(jwt('a'), 'a'));
+    useAuthStore.getState().login({ id: 'a', email: 'a@example.test', nickname: 'a', avatar: '' });
+    const draft = diaryDraftKey('a', '2026-01-01');
+    localStorage.setItem(draft, 'draft-a');
+    const location = { href: '' };
+    vi.stubGlobal('window', { localStorage, location, dispatchEvent: vi.fn() });
+    const adapter = vi.fn(async (config: InternalAxiosRequestConfig) => ({ ...success(config), ...userResponse('b') }));
+    await expect(api.get('/auth/me', { guardFreshAuth: true, adapter })).rejects.toMatchObject({ code: 'ERR_CANCELED' });
+    expect(localStorage.getItem(AUTH_TOKEN_KEY)).toBeNull();
+    expect(useAuthStore.getState().user).toBeNull();
+    expect(location.href).toBe('/login');
+    expect(localStorage.getItem(draft)).toBe('draft-a');
+  });
+
+  it.each(['new', 'legacy'] as const)('%s 세션에 이미 다른 계정 토큰이 있으면 전송과 초안 삭제를 막는다', async kind => {
+    localStorage.clear();
+    if (kind === 'new') writeAuthSession(newAuthSession(jwt('b'), 'a'));
+    else localStorage.setItem(AUTH_TOKEN_KEY, jwt('b'));
+    useAuthStore.getState().login({ id: 'a', email: 'a@example.test', nickname: 'a', avatar: '' });
+    const draft = diaryDraftKey('a', '2026-01-01');
+    localStorage.setItem(draft, 'draft-a');
+    const location = { href: '' };
+    vi.stubGlobal('window', { localStorage, location, dispatchEvent: vi.fn() });
+    const adapter = vi.fn(async (config: InternalAxiosRequestConfig) => success(config));
+    await expect(api.post('/friends', {}, { adapter })).rejects.toMatchObject({ code: 'ERR_CANCELED' });
+    expect(adapter).not.toHaveBeenCalled();
+    expect(localStorage.getItem(AUTH_TOKEN_KEY)).toBeNull();
+    expect(location.href).toBe('/login');
+    expect(localStorage.getItem(draft)).toBe('draft-a');
+  });
+
+  it('계정이 다른 토큰으로 로그아웃해도 이전 계정 초안을 삭제하지 않는다', async () => {
+    localStorage.clear();
+    writeAuthSession(newAuthSession(jwt('b'), 'a'));
+    useAuthStore.getState().login({ id: 'a', email: 'a@example.test', nickname: 'a', avatar: '' });
+    const draft = diaryDraftKey('a', '2026-01-01');
+    localStorage.setItem(draft, 'draft-a');
+    const location = { href: '' };
+    vi.stubGlobal('window', { localStorage, location, dispatchEvent: vi.fn() });
+    await logout();
+    expect(localStorage.getItem(AUTH_TOKEN_KEY)).toBeNull();
+    expect(location.href).toBe('/login');
+    expect(localStorage.getItem(draft)).toBe('draft-a');
+  });
+});
+
+it.each([401, 403])('일반 갱신이 %s로 거절되면 현재 세션을 종료하고 로그인으로 이동한다', async status => {
+  localStorage.clear();
+  writeAuthSession(newAuthSession(jwt('a'), 'a'));
+  useAuthStore.getState().login({ id: 'a', email: 'a@example.test', nickname: 'a', avatar: '' });
+  const draft = diaryDraftKey('a', '2026-01-01');
+  localStorage.setItem(draft, 'draft-a');
+  const location = { href: '' };
+  vi.stubGlobal('window', { localStorage, location, dispatchEvent: vi.fn() });
+  vi.spyOn(axios, 'post').mockRejectedValue({ response: { status } });
+  try {
+    await expect(tokenManager.refreshAccessToken()).rejects.toMatchObject({ response: { status } });
+    expect(localStorage.getItem(AUTH_TOKEN_KEY)).toBeNull();
+    expect(useAuthStore.getState().user).toBeNull();
+    expect(location.href).toBe('/login');
+    expect(localStorage.getItem(draft)).toBe('draft-a');
+  } finally {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    useAuthStore.setState({ authStatus: 'anonymous', isLoggedIn: false, user: null });
+    localStorage.clear();
+  }
+});
+
 describe('작성 요청 계정 확인', () => {
   beforeEach(() => {
     localStorage.clear();
@@ -190,7 +295,7 @@ it('재발급한 B 토큰의 본인 확인 후 로그아웃해도 이전 A의 �
     await expect(api.post('/diary', {}, { expectedUserId: 'a', adapter }))
       .rejects.toSatisfy(isDiaryAccountChangedError);
     expect(adapter).toHaveBeenCalledTimes(1);
-    expect(localStorage.getItem(AUTH_TOKEN_KEY)).toBe('token-b');
+    expect(localStorage.getItem(AUTH_TOKEN_KEY)).toBeNull();
     expect(useAuthStore.getState().user).toBeNull();
 
     const location = { href: '' };
@@ -219,9 +324,10 @@ it('최신 본인 조회가 저장된 사용자와 다르면 오래된 인증만
     ...success(config), ...userResponse('b'),
   }));
   try {
-    await api.get('/auth/me', { guardFreshAuth: true, adapter });
+    await expect(api.get('/auth/me', { guardFreshAuth: true, adapter }))
+      .rejects.toMatchObject({ code: 'ERR_CANCELED' });
     expect(useAuthStore.getState().user).toBeNull();
-    expect(localStorage.getItem(AUTH_TOKEN_KEY)).toBe('token-b');
+    expect(localStorage.getItem(AUTH_TOKEN_KEY)).toBeNull();
     const stored = JSON.parse(localStorage.getItem('auth-storage') ?? 'null');
     expect(stored?.state?.user ?? null).toBeNull();
 
@@ -234,7 +340,7 @@ it('최신 본인 조회가 저장된 사용자와 다르면 오래된 인증만
     vi.stubGlobal('window', { localStorage, location: { href: '' }, dispatchEvent: vi.fn() });
     await logout();
     expect(localStorage.getItem(a)).toBe('draft-a');
-    expect(localStorage.getItem(b)).toBeNull();
+    expect(localStorage.getItem(b)).toBe('draft-b');
   } finally {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();

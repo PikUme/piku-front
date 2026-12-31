@@ -110,3 +110,23 @@ describe('friend API', () => {
     });
   });
 });
+
+it('계정이 바뀌면 같은 대상의 진행 중 요청을 공유하지 않는다', async () => {
+  vi.clearAllMocks();
+  const { newAuthSession, writeAuthSession } = await import('@/lib/auth/sessionCoordinator');
+  localStorage.clear();
+  writeAuthSession(newAuthSession('access-a', 'a'));
+  let finish!: (value: unknown) => void;
+  mockPost.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  mockPost.mockResolvedValueOnce({ data: { isAccepted: true, message: 'b' } });
+  const first = sendFriendRequest('target');
+  const duplicate = sendFriendRequest('target');
+  writeAuthSession(newAuthSession('access-b', 'b'));
+  const second = sendFriendRequest('target');
+  expect(mockPost).toHaveBeenCalledTimes(2);
+  await expect(second).resolves.toMatchObject({ message: 'b' });
+  finish({ data: { isAccepted: false, message: 'a' } });
+  await expect(first).resolves.toMatchObject({ message: 'a' });
+  await expect(duplicate).resolves.toMatchObject({ message: 'a' });
+  localStorage.clear();
+});

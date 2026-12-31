@@ -3,6 +3,7 @@ import { persist, createJSONStorage } from 'zustand/middleware';
 import { AuthStatus, User } from '@/types/auth';
 import { AUTH_TOKEN_KEY } from '@/lib/constants';
 import { getAuthSession, sameSession } from '@/lib/auth/sessionCoordinator';
+import useNotificationStore from './notificationStore';
 
 interface AuthState {
   authStatus: AuthStatus;
@@ -16,6 +17,7 @@ interface AuthState {
 
 let authCheckPromise: Promise<void> | null = null;
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
+let skipAuthPersistence = false;
 
 const normalizeUser = (user: User): User => {
   const avatar = user.avatar || user.avatarUrl || '';
@@ -51,10 +53,11 @@ const useAuthStore = create<AuthState>()(
           const token = session.token;
           if (session.loggingOut) {
             set({ authStatus: 'anonymous', isLoggedIn: false, user: null });
+            void import('@/lib/api/auth').then(({ resumeInterruptedLogout }) => resumeInterruptedLogout(session)).catch(() => {});
             return;
           }
           const user = get().user;
-          if (token && user) {
+          if (token && user && (!session.userId || session.userId === user.id)) {
             set({
               authStatus: 'authenticated',
               isLoggedIn: true,
@@ -74,25 +77,41 @@ const useAuthStore = create<AuthState>()(
             return authCheckPromise;
           }
 
-          set({ authStatus: 'checking' });
+          set({ authStatus: 'checking', isLoggedIn: false, user: null });
+          let checkLatest = false;
           authCheckPromise = (async () => {
             try {
               const { getCurrentUser } = await import('@/lib/api/auth');
-              const currentUser = await getCurrentUser();
+              const currentUser = await getCurrentUser({ fresh: true });
               if (sameSession(session, getAuthSession()) && !getAuthSession().loggingOut) {
                 set({ authStatus: 'authenticated', isLoggedIn: true, user: normalizeUser(currentUser) });
               }
-            } catch {
+            } catch (error) {
               const current = getAuthSession();
-              if (!current.token || current.loggingOut) {
+              const failure = error as { code?: string; response?: { status?: number }; config?: { authSession?: { id: string; revision: number } } };
+              const status = failure?.response?.status;
+              const stamp = failure?.config?.authSession;
+              if ((status === 401 || status === 403) && stamp &&
+                  stamp.id === current.id && stamp.revision === current.revision && !current.loggingOut) {
+                const { handleAuthFailure } = await import('@/lib/auth/tokenManager');
+                await handleAuthFailure(current);
+              }
+              const after = getAuthSession();
+              if (!after.token || after.loggingOut) {
                 set({ authStatus: 'anonymous', isLoggedIn: false, user: null });
-              } else if (sameSession(session, current)) {
+              } else if (!sameSession(session, after) || session.revision !== after.revision) {
+                checkLatest = true;
+              } else if (failure?.code !== 'ERR_CANCELED' && (!status || status === 429 || status >= 500)) {
                 // 네트워크 장애는 세션을 지우지 않고 복구를 다시 시도한다.
                 if (retryTimer) clearTimeout(retryTimer);
                 retryTimer = setTimeout(() => { void get().checkAuth(); }, 5000);
+              } else if (status && status < 500 && status !== 401 && status !== 403) {
+                // 계정을 확인할 수 없는 응답에서는 보호 화면을 열지 않는다.
+                set({ authStatus: 'anonymous', isLoggedIn: false, user: null });
               }
             } finally {
               authCheckPromise = null;
+              if (checkLatest) queueMicrotask(() => { void get().checkAuth(); });
             }
           })();
 
@@ -102,7 +121,18 @@ const useAuthStore = create<AuthState>()(
     }),
     {
       name: 'auth-storage', // 로컬 스토리지에 저장될 때 사용될 키 이름
-      storage: createJSONStorage(() => localStorage), // accessToken은 localStorage에 저장
+      storage: createJSONStorage(() => {
+        if (typeof window === 'undefined') throw new Error('브라우저 저장소를 사용할 수 없습니다.');
+        return {
+          getItem: key => localStorage.getItem(key),
+          removeItem: key => localStorage.removeItem(key),
+          setItem: (key, value) => {
+            if (skipAuthPersistence) return;
+            try { localStorage.setItem(key, value); }
+            catch { localStorage.removeItem(key); }
+          },
+        };
+      }), // accessToken은 localStorage에 저장
       // refreshToken은 persist 대상에서 제외 (HttpOnly 쿠키로 관리된다고 가정)
       partialize: (state) => ({ isLoggedIn: state.isLoggedIn, user: state.user }),
       // persist된 스토리지로부터 상태가 성공적으로 복원(rehydrated)된 후에 checkAuth를 호출.
@@ -120,12 +150,56 @@ const useAuthStore = create<AuthState>()(
 );
 
 if (typeof window !== 'undefined') {
+  useAuthStore.subscribe((state, previous) => {
+    const previousId = previous.user?.id;
+    if (previousId && previousId !== state.user?.id) {
+      useNotificationStore.getState().setUnreadCount(0);
+    }
+  });
+
+  const recoverFromSharedSession = () => {
+    const session = getAuthSession();
+    const currentUser = useAuthStore.getState().user;
+    if (session.token && !session.loggingOut && session.userId && currentUser?.id === session.userId) return;
+    skipAuthPersistence = true;
+    try {
+      useAuthStore.setState({ authStatus: session.token && !session.loggingOut ? 'checking' : 'anonymous',
+        isLoggedIn: false, user: null });
+      if (session.token && !session.loggingOut) void useAuthStore.getState().checkAuth();
+    } finally {
+      skipAuthPersistence = false;
+    }
+  };
+
   window.addEventListener('storage', event => {
+    if (event.key?.startsWith('piku-auth-logout-v1:')) {
+      const current = getAuthSession();
+      // 현재 세션에 남아 있는 표시만 인계한다. 완료되거나 교체된 세션은 무시한다.
+      if (event.newValue === null || event.key !== 'piku-auth-logout-v1:' + current.id ||
+          !current.loggingOut || localStorage.getItem(event.key) === null) return;
+      skipAuthPersistence = true;
+      try {
+        void useAuthStore.getState().checkAuth();
+      } finally {
+        skipAuthPersistence = false;
+      }
+      return;
+    }
+    if (event.key === 'piku-auth-session-v1') {
+      const current = getAuthSession();
+      try {
+        const previous = JSON.parse(event.oldValue ?? 'null') as { id?: string } | null;
+        if (!current.loggingOut && current.token && !current.userId && useAuthStore.getState().user &&
+            (previous?.id === current.id || (previous === null && current.id === 'legacy'))) return;
+      } catch { /* 손상된 이전 값은 현재 세션으로 확인한다. */ }
+      recoverFromSharedSession();
+      return;
+    }
     if (event.key !== 'auth-storage') return;
     if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
-    // 삭제 이벤트에서는 이전 메모리 사용자를 재저장하거나 복구하지 않는다.
-    if (event.newValue === null && localStorage.getItem('auth-storage') === null) {
-      useAuthStore.setState({ authStatus: 'anonymous', isLoggedIn: false, user: null });
+    // 사용자 캐시가 없어도 현재 세션이 유효하면 메모리 사용자 또는 /me로 복구한다.
+    if (localStorage.getItem('auth-storage') === null) {
+      recoverFromSharedSession();
       return;
     }
     if (getAuthSession().loggingOut) return;

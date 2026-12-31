@@ -2,8 +2,10 @@ import { expect, test } from '@playwright/test';
 
 const user = { id: 'rotation-user', email: 'rotation@example.test', nickname: '테스트', avatar: '/globe.svg' };
 
-test('두 탭의 동시 401과 지연된 401은 같은 토큰 문자열이어도 한 번만 갱신한다', async ({ context, page }) => {
-  await page.addInitScript(({ user }) => {
+for (const mode of ['Web Locks', 'IndexedDB'] as const) {
+test(`두 탭의 동시·지연 401은 ${mode}로 한 번만 갱신한다`, async ({ context, page, baseURL }) => {
+  await context.addInitScript(({ user, mode }) => {
+    if (mode === 'IndexedDB') Object.defineProperty(navigator, 'locks', { configurable: true, value: undefined });
     if (!localStorage.getItem('piku-auth-session-v1')) {
       localStorage.setItem('piku-auth-session-v1', JSON.stringify({
         id: 'test-session', generation: 1, revision: 0, token: 'same-token',
@@ -11,7 +13,7 @@ test('두 탭의 동시 401과 지연된 401은 같은 토큰 문자열이어도
       localStorage.setItem('am', 'same-token');
       localStorage.setItem('auth-storage', JSON.stringify({ state: { isLoggedIn: true, user }, version: 0 }));
     }
-  }, { user });
+  }, { user, mode });
   let active = false;
   let rotations = 0;
   const attempts = [0, 0], unauthorized = [0, 0], successes = [0, 0];
@@ -21,11 +23,15 @@ test('두 탭의 동시 401과 지연된 401은 같은 토큰 문자열이어도
   const held = new Promise<void>(resolve => { release = resolve; });
   const second = await context.newPage();
   const cors = {
-    'access-control-allow-origin': 'http://localhost:3000',
+    'access-control-allow-origin': new URL(baseURL ?? 'http://localhost:3000').origin,
     'access-control-allow-credentials': 'true',
     'access-control-expose-headers': 'Authorization',
     'access-control-allow-headers': '*',
   };
+  await context.route('**/*', route => {
+    const url = new URL(route.request().url());
+    return ['localhost', '127.0.0.1'].includes(url.hostname) ? route.continue() : route.abort();
+  });
   await context.route('**/api/**', async route => {
     const path = new URL(route.request().url()).pathname;
     if (route.request().method() === 'OPTIONS') {
@@ -81,3 +87,4 @@ test('두 탭의 동시 401과 지연된 401은 같은 토큰 문자열이어도
     await second.close();
   }
 });
+}

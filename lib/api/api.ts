@@ -1,3 +1,4 @@
+import { hasProblemType } from '@/lib/utils/apiError';
 // api.ts
 import axios, { AxiosError, InternalAxiosRequestConfig } from 'axios';
 import { getServerURL } from '@/lib/utils/url';
@@ -8,12 +9,14 @@ import {
   getAccessToken,
   refreshAccessToken,
   handleAuthFailure,
+  hasMismatchedTokenOwner,
 } from '@/lib/auth/tokenManager';
 
 // 작성 요청은 실제 전송 토큰의 사용자와 호출 시점의 작성자를 대조한다.
 declare module 'axios' {
   interface AxiosRequestConfig {
     expectedUserId?: string;
+    expectedDeviceId?: string;
     guardFreshAuth?: boolean;
     requireStoredDiaryUser?: boolean;
     authSession?: Omit<AuthSession, 'token'>;
@@ -96,7 +99,7 @@ const verifyRequestAccount = async (
     if (response.status !== 200) throw accountUnavailableError();
     const actualUserId = response.data?.user?.id;
     if (typeof actualUserId !== 'string' || !actualUserId.trim()) throw accountUnavailableError();
-    invalidateStaleDiaryIdentity(actualUserId, token);
+    if (await invalidateStaleDiaryIdentity(actualUserId, token)) throw new DiaryAccountChangedError();
     if (actualUserId !== expectedUserId) throw new DiaryAccountChangedError();
     return token;
   } catch (error) {
@@ -154,7 +157,25 @@ api.interceptors.request.use(async config => {
   }
 
   const session = getAuthSession();
-  if ((session.loggingOut && !config.skipAuthRefresh) || (config.authSession && !sameSession(requestSession(config)!, session))) throw new axios.CanceledError();
+  if (hasMismatchedTokenOwner(session)) {
+    if (!session.loggingOut) await handleAuthFailure(session);
+    throw new axios.CanceledError();
+  }
+  if (config.expectedDeviceId && localStorage.getItem('deviceId') !== config.expectedDeviceId) throw new axios.CanceledError();
+  if (session.loggingOut && !config.skipAuthRefresh) {
+    const publicAuth = typeof config.url === 'string' && (
+      ['/auth/email-domains', '/auth/send-verification/sign-up', '/auth/send-verification/password-reset',
+        '/auth/verify-code', '/auth/password-reset'].includes(config.url)
+    );
+    const publicFeed = config.url === '/diary' && config.method?.toLowerCase() === 'get';
+    if (!config.authSession && (publicAuth || publicFeed)) {
+      delete config.headers.Authorization;
+      config.skipAuthRefresh = true;
+      return config;
+    }
+    throw new axios.CanceledError();
+  }
+  if (config.authSession && !sameSession(requestSession(config)!, session)) throw new axios.CanceledError();
   let token = session.token;
   if (config.guardFreshAuth && config.url === '/auth/logout') {
     const expectedAuthorization = config.headers.Authorization || undefined;
@@ -189,7 +210,7 @@ const isStaleFreshRequest = (config?: InternalAxiosRequestConfig) => {
 };
 
 api.interceptors.response.use(
-  response => {
+  async response => {
     const current = getAuthSession();
     const sentDiaryCreated = response.config.method?.toLowerCase() === 'post' &&
       response.config.url === '/diary' && response.config.expectedUserId && response.status === 201;
@@ -204,7 +225,7 @@ api.interceptors.response.use(
       const authorization = response.config.headers?.Authorization;
       if (typeof id === 'string' && id.trim() && typeof authorization === 'string' &&
           authorization.startsWith('Bearer ')) {
-        invalidateStaleDiaryIdentity(id, authorization.slice(7));
+        if (await invalidateStaleDiaryIdentity(id, authorization.slice(7))) throw new axios.CanceledError();
       }
     }
     return response;
@@ -213,6 +234,13 @@ api.interceptors.response.use(
     const originalRequest = error.config as InternalAxiosRequestConfig & {
       _retry?: boolean;
     };
+
+    // 이미 전송한 일기의 확정 중복은 이전 계정의 날짜 초안 정리에 전달한다.
+    const sentDiaryConflict = originalRequest?.method?.toLowerCase() === 'post' &&
+      originalRequest.url === '/diary' && Boolean(originalRequest.expectedUserId) &&
+      error.response?.status === 409 &&
+      hasProblemType(error, 'https://api.pikume.com/problems/diary/conflict');
+    if (sentDiaryConflict) return Promise.reject(safeError(error));
 
     if (originalRequest?.signal?.aborted || isStaleFreshRequest(originalRequest) ||
         (originalRequest?.authSession && !sameSession(requestSession(originalRequest)!, getAuthSession()))) {

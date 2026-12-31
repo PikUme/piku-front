@@ -21,6 +21,7 @@ import { Trash2, Loader2, Check } from 'lucide-react';
 import useNotificationStore from '../store/notificationStore';
 import useAuthStore from '../store/authStore';
 import AnonymousProfileIcon from '@/components/common/AnonymousProfileIcon';
+import { getAuthSession, sameSession } from '@/lib/auth/sessionCoordinator';
 import { publishUnreadCountToSseWorker } from '@/lib/sse/sseSharedWorkerClient';
 
 const RESOURCE_NOT_FOUND =
@@ -49,6 +50,11 @@ const NotificationsClient = () => {
   const [selectedDiary, setSelectedDiary] = useState<DiaryDetail | null>(null);
   const [isLoadingDetail, setIsLoadingDetail] = useState(false);
   const isLoadingDetailRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
   const isDetailSkeletonVisible = useDelayedLoading(isLoadingDetail);
   const isDesktop = useMediaQuery({ query: '(min-width: 768px)' });
   useBodyScrollLock(Boolean(selectedDiary || isDetailSkeletonVisible));
@@ -82,8 +88,13 @@ const NotificationsClient = () => {
   });
 
   const readAllMutation = useMutation({
-    mutationFn: markAllNotificationsAsRead,
-    onSuccess: () => {
+    mutationFn: async () => {
+      const session = getAuthSession();
+      await markAllNotificationsAsRead();
+      return session;
+    },
+    onSuccess: session => {
+      if (!mountedRef.current || getAuthSession().loggingOut || !sameSession(session, getAuthSession())) return;
       queryClient.invalidateQueries({ queryKey: ['notifications'] });
       setUnreadCount(0);
       publishUnreadCountToSseWorker(0);
@@ -111,12 +122,17 @@ const NotificationsClient = () => {
   };
 
   const handleNotificationClick = async (notification: Notification) => {
+    const session = getAuthSession();
+    const isCurrent = () => mountedRef.current && !getAuthSession().loggingOut && sameSession(session, getAuthSession());
+    if (!isCurrent()) return;
     if (!notification.isRead) {
       try {
         await readMutation.mutateAsync(notification.id);
+        if (!isCurrent()) return;
         decrementUnreadCount();
         publishCurrentUnreadCount();
       } catch (error) {
+        if (!isCurrent()) return;
         if (hasProblemType(error, RESOURCE_NOT_FOUND)) {
           queryClient.invalidateQueries({ queryKey: ['notifications'] });
         } else {
@@ -135,8 +151,9 @@ const NotificationsClient = () => {
       setIsLoadingDetail(true);
       try {
         const diary = await getDiaryById(notification.relatedDiaryId);
-        setSelectedDiary(diary);
+        if (isCurrent()) setSelectedDiary(diary);
       } catch (error) {
+        if (!isCurrent()) return;
         console.error('일기 정보를 불러오는데 실패했습니다:', error);
         alert(getApiErrorMessage(error, '일기 정보를 불러오는데 실패했습니다.'));
       } finally {
@@ -147,7 +164,7 @@ const NotificationsClient = () => {
     }
 
     const url = await resolveNotificationNavigationPath(notification);
-    if (url) {
+    if (url && isCurrent()) {
       router.push(url);
     }
   };
@@ -185,14 +202,18 @@ const NotificationsClient = () => {
 
   const handleDeleteClick = (e: React.MouseEvent, notification: Notification) => {
     e.stopPropagation();
+    const session = getAuthSession();
+    const isCurrent = () => mountedRef.current && !getAuthSession().loggingOut && sameSession(session, getAuthSession());
     deleteMutation.mutate(notification.id, {
       onSuccess: () => {
+        if (!isCurrent()) return;
         if (!notification.isRead) {
           decrementUnreadCount();
           publishCurrentUnreadCount();
         }
       },
       onError: (error) => {
+        if (!isCurrent()) return;
         if (hasProblemType(error, RESOURCE_NOT_FOUND)) {
           queryClient.invalidateQueries({ queryKey: ['notifications'] });
           return;

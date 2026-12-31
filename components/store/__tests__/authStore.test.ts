@@ -176,3 +176,59 @@ it('다른 탭의 로그아웃 저장값 삭제는 이전 사용자를 복구하
   expect(JSON.parse(localStorage.getItem('auth-storage') ?? '{}').state?.isLoggedIn).not.toBe(true);
   localStorage.clear();
 });
+
+it('사용자 캐시 저장이 실패해도 세션 전환을 복구하고 삭제 이벤트를 다시 저장하지 않는다', async () => {
+  const { newAuthSession, writeAuthSession } = await import('@/lib/auth/sessionCoordinator');
+  const a = { id: 'a', email: 'a@example.test', nickname: 'a', avatar: '' };
+  const b = { id: 'b', email: 'b@example.test', nickname: 'long b', avatar: '' };
+  localStorage.clear();
+  writeAuthSession(newAuthSession('token-a', 'a'));
+  useAuthStore.getState().login(a);
+  const previous = localStorage.getItem('piku-auth-session-v1');
+  localStorage.removeItem('auth-storage');
+  writeAuthSession(newAuthSession('token-b', 'b'));
+  getCurrentUserMock.mockResolvedValue(b);
+  const original = Storage.prototype.setItem;
+  const writes: string[] = [];
+  const storage = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+    if (key === 'auth-storage') {
+      writes.push(value);
+      throw new DOMException('full', 'QuotaExceededError');
+    }
+    return original.call(this, key, value);
+  });
+  try {
+    window.dispatchEvent(new StorageEvent('storage', {
+      key: 'piku-auth-session-v1', oldValue: previous, newValue: localStorage.getItem('piku-auth-session-v1'),
+    }));
+    await act(async () => { await useAuthStore.getState().checkAuth(); });
+    expect(useAuthStore.getState().user?.id).toBe('b');
+    window.dispatchEvent(new StorageEvent('storage', { key: 'auth-storage', newValue: null }));
+    expect(useAuthStore.getState().user?.id).toBe('b');
+    expect(writes.every(value => !value.includes('"isLoggedIn":false'))).toBe(true);
+    expect(localStorage.getItem('auth-storage')).toBeNull();
+  } finally { storage.mockRestore(); localStorage.clear(); }
+});
+
+
+it('로그아웃과 계정 전환은 알림 수를 지우고 같은 계정 갱신은 유지한다', async () => {
+  const { default: notifications } = await import('../notificationStore');
+  const { newAuthSession, getAuthSession, writeAuthSession } = await import('@/lib/auth/sessionCoordinator');
+  const a = { id: 'a', email: 'a@example.test', nickname: 'a', avatar: '' };
+  const b = { id: 'b', email: 'b@example.test', nickname: 'b', avatar: '' };
+  localStorage.clear();
+  writeAuthSession(newAuthSession('token-a', 'a'));
+  useAuthStore.getState().login(a);
+  notifications.getState().setUnreadCount(7);
+  const session = getAuthSession();
+  writeAuthSession({ ...session, token: 'token-a-new', revision: session.revision + 1 });
+  useAuthStore.getState().login(a);
+  expect(notifications.getState().unreadCount).toBe(7);
+  writeAuthSession(newAuthSession('token-b', 'b'));
+  useAuthStore.getState().login(b);
+  expect(notifications.getState().unreadCount).toBe(0);
+  notifications.getState().setUnreadCount(4);
+  useAuthStore.getState().logout();
+  expect(notifications.getState().unreadCount).toBe(0);
+  localStorage.clear();
+});

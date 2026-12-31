@@ -3,11 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import useAuthStore from '@/components/store/authStore';
 import useNotificationStore from '@/components/store/notificationStore';
 import SSEInitializer from '../SSEInitializer';
+import { getAuthSession, markSessionLoggingOut } from '@/lib/auth/sessionCoordinator';
 import type { SseWorkerToTabMessage } from '@/lib/sse/sharedWorkerProtocol';
 
 const { eventSources, getAccessTokenMock, refreshAccessTokenMock } = vi.hoisted(() => ({
   eventSources: [] as Array<{
     onopen?: () => void;
+    onmessage?: (event: { data: string }) => void;
     onerror?: (event?: unknown) => void;
     close: ReturnType<typeof vi.fn>;
     readyState: number;
@@ -75,6 +77,8 @@ const setUserAgent = (userAgent: string) => {
 
 describe('SSEInitializer', () => {
   beforeEach(() => {
+    localStorage.clear();
+    localStorage.setItem('am', 'access-token');
     eventSources.length = 0;
     sharedWorkerPorts.length = 0;
     vi.clearAllMocks();
@@ -90,6 +94,7 @@ describe('SSEInitializer', () => {
 
   afterEach(() => {
     cleanup();
+    localStorage.clear();
     vi.useRealTimers();
     vi.unstubAllGlobals();
     delete process.env.NEXT_PUBLIC_E2E_TEST;
@@ -286,5 +291,17 @@ describe('SSEInitializer', () => {
     });
 
     expect(eventSources).toHaveLength(3);
+  });
+
+  it('직접 SSE는 로그아웃 시작 시 연결을 닫고 늦은 이벤트를 무시한다', () => {
+    vi.stubGlobal('SharedWorker', undefined);
+    render(<SSEInitializer />);
+    expect(eventSources).toHaveLength(1);
+    const source = eventSources[0];
+    expect(source.close).not.toHaveBeenCalled();
+    act(() => markSessionLoggingOut(getAuthSession()));
+    expect(source.close).toHaveBeenCalledTimes(1);
+    act(() => source.onmessage?.({ data: '99' }));
+    expect(useNotificationStore.getState().unreadCount).toBe(0);
   });
 });

@@ -48,7 +48,8 @@ const BottomNav = () => {
   useBodyScrollLock(isModalOpen);
 
   const handleLogout = async () => {
-    await logout();
+    try { await logout(); }
+    catch { window.alert('로그아웃을 완료하지 못했습니다. 다시 시도해 주세요.'); }
   };
 
   const openMoreMenu = () => {

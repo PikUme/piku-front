@@ -318,3 +318,37 @@ it.each(['CONNECT', 'VISIBILITY_VISIBLE'] as const)('새 계정 %s 이후 이전
     vi.useRealTimers();
   }
 });
+
+
+it('로그아웃 시작 시 연결을 닫고 이전 탭과 갱신 응답으로 연결을 복원하지 않는다', () => {
+  const sources: MockEventSource[] = [];
+  const controller = createSseSharedWorkerController({ createEventSource: (url, options) => {
+    const source = new MockEventSource(url, options);
+    sources.push(source);
+    return source;
+  } });
+  const a = new MockPort(), b = new MockPort();
+  const session = { id: 'a', generation: 1, revision: 0, token: 'access' };
+  try {
+    controller.connectPort(a); controller.connectPort(b);
+    a.receive({ type: 'CONNECT', clientId: 'a', token: 'access', serverUrl: '/api', session });
+    b.receive({ type: 'CONNECT', clientId: 'b', token: 'access', serverUrl: '/api', session });
+    sources[0].onerror?.({ status: 401 });
+    const leaving = { ...session, loggingOut: true };
+    a.receive({ type: 'SESSION_CHANGED', clientId: 'a', session: leaving });
+    expect(sources[0].close).toHaveBeenCalled();
+    b.receive({ type: 'VISIBILITY_VISIBLE', clientId: 'b', token: 'access', session });
+    b.receive({ type: 'TOKEN_REFRESHED', clientId: 'b', token: 'late', session: { ...session, revision: 1, token: 'late' } });
+    expect(sources).toHaveLength(1);
+    const next = { id: 'b', generation: 2, revision: 0, token: 'new-account' };
+    b.receive({ type: 'SESSION_CHANGED', clientId: 'b', session: next });
+    expect(sources).toHaveLength(2);
+    expect(sources[1].options.headers?.Authorization).toBe('Bearer new-account');
+    sources[0].onmessage?.({ data: '99' });
+    expect(b.postMessage).not.toHaveBeenCalledWith({ type: 'SET_UNREAD_COUNT', count: 99 });
+  } finally {
+    a.receive({ type: 'DISCONNECT', clientId: 'a' });
+    b.receive({ type: 'DISCONNECT', clientId: 'b' });
+    vi.useRealTimers();
+  }
+});

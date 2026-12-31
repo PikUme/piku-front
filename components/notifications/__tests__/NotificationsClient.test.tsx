@@ -673,3 +673,27 @@ describe('NotificationsClient', () => {
     }
   });
 });
+
+it.each(['success', 'canceled'])('계정 전환 뒤 읽음 %s 응답은 화면을 변경하지 않는다', async outcome => {
+  vi.clearAllMocks();
+  const { newAuthSession, writeAuthSession } = await import('@/lib/auth/sessionCoordinator');
+  localStorage.clear();
+  writeAuthSession(newAuthSession('access-a', 'a'));
+  mockGetNotifications.mockResolvedValue(makePage([makeNotification()]));
+  let finish!: () => void;
+  mockMarkNotificationAsRead.mockReturnValue(new Promise((resolve, reject) => {
+    finish = () => outcome === 'success' ? resolve(undefined) : reject(new Error('canceled'));
+  }));
+  const alert = vi.spyOn(window, 'alert').mockImplementation(() => {});
+  renderClient();
+  fireEvent.click(await screen.findByText('liked your diary'));
+  await waitFor(() => expect(mockMarkNotificationAsRead).toHaveBeenCalled());
+  writeAuthSession(newAuthSession('access-b', 'b'));
+  await act(async () => { finish(); });
+  expect(mockDecrementUnreadCount).not.toHaveBeenCalled();
+  expect(mockGetDiaryById).not.toHaveBeenCalled();
+  expect(mockPush).not.toHaveBeenCalled();
+  expect(alert).not.toHaveBeenCalled();
+  alert.mockRestore();
+  localStorage.clear();
+});

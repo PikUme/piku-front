@@ -15,6 +15,11 @@ export type SseTabToWorkerMessage =
       token: string | null;
     }
   | {
+      type: 'SESSION_CHANGED';
+      clientId: string;
+      session: AuthSession;
+    }
+  | {
       type: 'TOKEN_REFRESHED';
       session?: AuthSession;
       clientId: string;
