@@ -21,6 +21,8 @@
 - 단위/컴포넌트 테스트: `npm run test:run`
 - 브라우저 E2E: `npm run test:e2e`
 
+main·dev PR과 개인 dev 동기화 전에는 CI에서 `npm run test:run`을 필수 실행한다.
+
 작업 완료를 주장하기 전에, 변경 범위에 맞는 검증을 수행한다.
 
 ## 작업 유형별 읽기 순서
