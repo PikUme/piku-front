@@ -82,7 +82,11 @@ const NotificationsClient = () => {
 
   const isCurrentSession = (session: AuthSession) => {
     const current = getAuthSession();
-    return mountedRef.current && !current.loggingOut && sameSession(session, current);
+    return !current.loggingOut && sameSession(session, current);
+  };
+  const updateUnreadAfterChange = (session: AuthSession) => {
+    decrementUnreadCount();
+    publishCurrentUnreadCount(session);
   };
   const requireCurrentSession = (session: AuthSession) => {
     if (!isCurrentSession(session)) throw new Error('인증 세션이 변경되었습니다.');
@@ -96,6 +100,7 @@ const NotificationsClient = () => {
     onSuccess: (_result, { session }) => {
       if (!isCurrentSession(session)) return;
       queryClient.invalidateQueries({ queryKey: ['notifications'] });
+      updateUnreadAfterChange(session);
     },
   });
 
@@ -106,7 +111,7 @@ const NotificationsClient = () => {
       return session;
     },
     onSuccess: session => {
-      if (!mountedRef.current || getAuthSession().loggingOut || !sameSession(session, getAuthSession())) return;
+      if (!isCurrentSession(session)) return;
       queryClient.invalidateQueries({ queryKey: ['notifications'] });
       setUnreadCount(0);
       publishUnreadCountToSseWorker(0, session.id);
@@ -114,13 +119,14 @@ const NotificationsClient = () => {
   });
 
   const deleteMutation = useMutation({
-    mutationFn: async ({ id, session }: { id: number; session: AuthSession }) => {
+    mutationFn: async ({ id, session }: { id: number; session: AuthSession; unread: boolean }) => {
       requireCurrentSession(session);
       await deleteNotification(id);
     },
-    onSuccess: (_result, { session }) => {
+    onSuccess: (_result, { session, unread }) => {
       if (!isCurrentSession(session)) return;
       queryClient.invalidateQueries({ queryKey: ['notifications'] });
+      if (unread) updateUnreadAfterChange(session);
     },
   });
 
@@ -139,14 +145,12 @@ const NotificationsClient = () => {
 
   const handleNotificationClick = async (notification: Notification) => {
     const session = getAuthSession();
-    const isCurrent = () => mountedRef.current && !getAuthSession().loggingOut && sameSession(session, getAuthSession());
+    const isCurrent = () => mountedRef.current && isCurrentSession(session);
     if (!isCurrent()) return;
     if (!notification.isRead) {
       try {
         await readMutation.mutateAsync({ id: notification.id, session });
         if (!isCurrent()) return;
-        decrementUnreadCount();
-        publishCurrentUnreadCount(session);
       } catch (error) {
         if (!isCurrent()) return;
         if (hasProblemType(error, RESOURCE_NOT_FOUND)) {
@@ -220,14 +224,7 @@ const NotificationsClient = () => {
     e.stopPropagation();
     const session = getAuthSession();
     const isCurrent = () => mountedRef.current && !getAuthSession().loggingOut && sameSession(session, getAuthSession());
-    deleteMutation.mutate({ id: notification.id, session }, {
-      onSuccess: () => {
-        if (!isCurrent()) return;
-        if (!notification.isRead) {
-          decrementUnreadCount();
-          publishCurrentUnreadCount(session);
-        }
-      },
+    deleteMutation.mutate({ id: notification.id, session, unread: !notification.isRead }, {
       onError: (error) => {
         if (!isCurrent()) return;
         if (hasProblemType(error, RESOURCE_NOT_FOUND)) {

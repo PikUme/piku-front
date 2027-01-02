@@ -165,11 +165,12 @@ const renderClient = () => {
     },
   });
 
-  return render(
+  const result = render(
     <QueryClientProvider client={queryClient}>
       <NotificationsClient />
     </QueryClientProvider>,
   );
+  return { ...result, queryClient };
 };
 
 describe('NotificationsClient', () => {
@@ -720,4 +721,55 @@ it.each(['read', 'all', 'delete'] as const)('%s 클릭 직후 계정이 바뀌�
   expect(mockDecrementUnreadCount).not.toHaveBeenCalled();
   expect(mockSetUnreadCount).not.toHaveBeenCalled();
   localStorage.clear();
+});
+
+it.each(
+  (['read', 'all', 'delete'] as const).flatMap(action =>
+    (['same', 'switched', 'logout'] as const).map(session => ({ action, session })),
+  ),
+)('$action 발송 뒤 화면 이탈과 $session 세션에서 전역 상태만 갱신한다', async ({ action, session }) => {
+  const { newAuthSession, writeAuthSession, markSessionLoggingOut, clearSessionLogoutMark } =
+    await import('@/lib/auth/sessionCoordinator');
+  vi.clearAllMocks();
+  localStorage.clear();
+  const original = newAuthSession('access-a', 'a');
+  writeAuthSession(original);
+  mockUnreadCountState.value = 3;
+  mockDecrementUnreadCount.mockImplementation(() => { mockUnreadCountState.value--; });
+  mockSetUnreadCount.mockImplementation((count: number) => { mockUnreadCountState.value = count; });
+  mockGetNotifications.mockResolvedValue(makePage([makeNotification({ message: 'notification' })]));
+  let finish!: () => void;
+  const pending = new Promise<void>(resolve => { finish = resolve; });
+  const operation = action === 'read' ? mockMarkNotificationAsRead
+    : action === 'all' ? vi.mocked(markAllNotificationsAsRead) : mockDeleteNotification;
+  operation.mockReturnValue(pending);
+  const { unmount, queryClient } = renderClient();
+  const invalidate = vi.spyOn(queryClient, 'invalidateQueries');
+  try {
+    await screen.findByText('notification', { exact: false });
+    const target = action === 'all' ? screen.getByText('모두 읽기')
+      : action === 'delete' ? screen.getAllByRole('button')[1]
+      : screen.getByText('notification', { exact: false });
+    fireEvent.click(target);
+    await waitFor(() => expect(operation).toHaveBeenCalledTimes(1));
+    unmount();
+    if (session === 'switched') writeAuthSession(newAuthSession('access-b', 'b'));
+    if (session === 'logout') markSessionLoggingOut(original);
+    await act(async () => { finish(); });
+    if (session === 'same') {
+      await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ['notifications'] }));
+      expect(mockUnreadCountState.value).toBe(action === 'all' ? 0 : 2);
+      expect(mockPublishUnreadCountToSseWorker).toHaveBeenCalledWith(action === 'all' ? 0 : 2, original.id);
+    } else {
+      expect(invalidate).not.toHaveBeenCalled();
+      expect(mockUnreadCountState.value).toBe(3);
+      expect(mockPublishUnreadCountToSseWorker).not.toHaveBeenCalled();
+    }
+    expect(mockGetDiaryById).not.toHaveBeenCalled();
+    expect(mockPush).not.toHaveBeenCalled();
+  } finally {
+    clearSessionLogoutMark(original);
+    localStorage.clear();
+    queryClient.clear();
+  }
 });
