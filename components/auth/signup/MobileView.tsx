@@ -175,8 +175,17 @@ function MobileView({
   stepRef.current = step;
 
   useEffect(() => {
-    // 새로고침으로 시작한 흐름은 이전 문서의 단계 이력을 상속하지 않는다.
-    const existing = resumeProgress ? window.history.state?.pikumeSignupFlow as string | undefined : undefined;
+    // 완료 복귀 판정에 필요한 흐름 ID와 목적지는 부모가 읽을 때까지 보존한다.
+    const state = window.history.state;
+    const previousFlow = state?.pikumeSignupFlow as string | undefined;
+    let completedFlow = false;
+    try { completedFlow = Boolean(previousFlow && sessionStorage.getItem('pikume:signup-completed-flow:v1') === previousFlow); } catch { /* Storage is optional. */ }
+    if (state?.pikumeSignupDestination === '/feed' || state?.pikumeSignupDestination === '/login' || completedFlow) {
+      flowId.current = previousFlow ?? null;
+      return;
+    }
+    // 미완료 새로고침은 이전 문서의 단계 이력을 상속하지 않는다.
+    const existing = resumeProgress ? previousFlow : undefined;
     const id = existing || window.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`;
     flowId.current = id;
     window.history.replaceState({ ...window.history.state, pikumeSignupFlow: id,

@@ -4,8 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import SignupClient from '../SignupClient';
 import api from '@/lib/api/api';
 import { login } from '@/lib/api/auth';
-import useAuthStore from '@/components/store/authStore';
 import { getAuthSession } from '@/lib/auth/sessionCoordinator';
+import useAuthStore from '@/components/store/authStore';
 import { notifyManager, onlineManager } from '@tanstack/react-query';
 
 notifyManager.setScheduler(callback => queueMicrotask(callback));
@@ -258,6 +258,34 @@ describe('모바일 웹 가입', () => {
       expect(screen.getByRole('button', { name: '다음' })).toBeDisabled();
     }
     expect(post.mock.calls.filter(([url]) => url === '/auth/signup')).toHaveLength(0);
+  });
+
+  it.each([
+    ['/feed', false], ['/login', false], ['/feed', true], ['/login', true],
+  ] as const)('완료한 %s 가입 화면을 뒤로 재마운트하면 목적지로 복귀한다 (흐름 표시만 %s)', async (destination, markerOnly) => {
+    useAuthStore.setState({ authStatus: 'anonymous', isLoggedIn: false, user: null });
+    const first = render(<SignupClient />);
+    await toCharacter();
+    post.mockResolvedValueOnce({
+      status: 201, headers: { 'content-type': 'application/json', ...(destination === '/feed' ? { authorization: 'Bearer access' } : {}) },
+      data: { message: '가입 완료', ...(destination === '/feed' ? { user: { id: 'user', nickname: '테스터' } } : {}) },
+    });
+    vi.useFakeTimers();
+    await click('가입하기');
+    await act(async () => vi.advanceTimersByTime(1800));
+    expect(push).toHaveBeenCalledWith(destination);
+    const state = window.history.state;
+    if (markerOnly) {
+      const { pikumeSignupDestination, ...withoutDestination } = state;
+      window.history.replaceState(withoutDestination, '', window.location.href);
+    }
+    first.unmount();
+    window.__pikumeSignupDocumentContext = { initialPathname: '/signup', navigationType: 'back_forward', restoreAllowed: null };
+    push.mockClear();
+    await act(async () => render(<SignupClient />));
+    expect(window.history.state.pikumeSignupFlow).toBe(state.pikumeSignupFlow);
+    expect(push).toHaveBeenCalledWith(destination);
+    useAuthStore.setState({ authStatus: 'anonymous', isLoggedIn: false, user: null });
   });
 
   it('캐릭터 단계에서 새로고침한 뒤 비밀번호 뒤로가기는 새 흐름의 이메일로 돌아간다', async () => {
