@@ -1,11 +1,22 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, screen } from '@testing-library/react';
+import { render } from './signupTestUtils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import SignupClient from '../SignupClient';
 import api from '@/lib/api/api';
+import useAuthStore from '@/components/store/authStore';
+import { AUTH_TOKEN_KEY } from '@/lib/constants';
+import { notifyManager } from '@tanstack/react-query';
+
+notifyManager.setScheduler(callback => queueMicrotask(callback));
 
 const { push, media, route } = vi.hoisted(() => ({ push: vi.fn(), media: { desktop: true }, route: { pathname: '/signup' } }));
-vi.mock('next/navigation', () => ({ useRouter: () => ({ push }), usePathname: () => route.pathname }));
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push, replace: push }), usePathname: () => route.pathname }));
 vi.mock('react-responsive', () => ({ useMediaQuery: () => media.desktop }));
+vi.mock('@/lib/auth/sessionLedger', () => import('./signupSessionLedgerMock'));
+vi.mock('@/lib/auth/verifyBearer', () => ({
+  verifyBearerUser: vi.fn(async (_token: string, id?: string) => id),
+  BearerUserMismatchError: class extends Error {},
+}));
 vi.mock('@/lib/api/api', () => ({ default: { get: vi.fn(), post: vi.fn() } }));
 const post = vi.mocked(api.post);
 const originTime = new Date('2026-09-28T00:00:00Z');
@@ -22,10 +33,27 @@ async function verifyEmail() {
   change('인증코드를 입력하세요', '123456');
   await act(async () => fireEvent.click(screen.getByRole('button', { name: '인증' })));
 }
-function completeFields() {
+async function verifyMobileEmail() {
+  fireEvent.change(screen.getByLabelText('이메일'), { target: { value: 'tester@gmail.com' } });
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: '인증번호 받기' })));
+  await act(async () => fireEvent.change(screen.getByLabelText('인증번호'), { target: { value: '123456' } }));
+}
+async function completeMobileFields() {
+  fireEvent.change(screen.getByLabelText('비밀번호'), { target: { value: 'password1!' } });
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: '다음' })));
+  fireEvent.change(screen.getByLabelText('닉네임'), { target: { value: '테스터' } });
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: '중복 확인' })));
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: '다음' })));
+  fireEvent.click(screen.getByLabelText('모두 동의'));
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: '다음' })));
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: '고양이' })));
+}
+async function completeFields() {
   change('비밀번호를 입력해주세요', 'password1!');
   change('비밀번호를 다시 입력해주세요', 'password1!');
   change('닉네임을 입력해주세요', '테스터');
+  const check = screen.queryByRole('button', { name: '중복확인' });
+  if (check && !check.hasAttribute('disabled')) await act(async () => fireEvent.click(check));
   fireEvent.click(screen.getByLabelText('모두 동의'));
 }
 
@@ -35,6 +63,9 @@ describe('기존 회원가입 이메일 인증', () => {
     vi.setSystemTime(originTime);
     vi.clearAllMocks();
     window.sessionStorage.clear();
+    window.localStorage.clear();
+    window.history.replaceState({}, '', window.location.href);
+    useAuthStore.setState({ authStatus: 'anonymous', isLoggedIn: false, user: null });
     window.__pikumeSignupDocumentContext = {
       initialPathname: '/signup',
       navigationType: 'navigate',
@@ -43,28 +74,178 @@ describe('기존 회원가입 이메일 인증', () => {
     media.desktop = true;
     route.pathname = '/signup';
     vi.mocked(api.get).mockImplementation(async url => ({ data: url === '/auth/email-domains' ? ['gmail.com'] : [{ id: 1, type: 'CAT', displayImageUrl: '/cat.png' }] }));
-    post.mockImplementation(async url => ({ data: url === '/auth/send-verification/sign-up' ? sent : url === '/auth/verify-code' ? verified : { message: '회원가입 성공' } }));
+    post.mockImplementation(async (url, data) => url === '/auth/signup'
+      ? { status: 201, headers: { 'content-type': 'application/json', authorization: 'Bearer signup-token' }, data: { message: '회원가입 성공', user: { id: 1, nickname: '테스터', avatarUrl: '/cat.png' } } }
+      : { data: url === '/auth/send-verification/sign-up' ? sent : url === '/auth/verify-code' ? verified : url === '/auth/signup/nickname-reservations' ? { nickname: (data as { nickname: string }).nickname, expiresAt: '2026-09-28T09:10:00' } : { message: '회원가입 성공' } });
   });
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.useRealTimers();
     vi.unstubAllEnvs();
   });
 
-  it.each([true, false])('데스크톱 여부 %s: 인증 토큰을 가입 요청에 보내고 로그인 화면으로 이동한다', async desktop => {
+  it.each([true, false])('데스크톱 여부 %s: 가입 응답의 세션을 저장하고 1800ms 후 피드로 이동한다', async desktop => {
     media.desktop = desktop;
     await act(async () => render(<SignupClient />));
-    await verifyEmail();
-    completeFields();
-    if (!desktop) await act(async () => fireEvent.click(screen.getByRole('button', { name: '다음' })));
-    fireEvent.click(screen.getByAltText('캐릭터 CAT'));
-    await act(async () => fireEvent.click(screen.getByRole('button', { name: '회원 가입' })));
+    if (desktop) {
+      await verifyEmail();
+      await completeFields();
+      fireEvent.click(screen.getByAltText('캐릭터 고양이'));
+      await act(async () => fireEvent.click(screen.getByRole('button', { name: '회원 가입' })));
+    } else {
+      await verifyMobileEmail();
+      await completeMobileFields();
+      await act(async () => fireEvent.click(screen.getByRole('button', { name: '가입하기' })));
+    }
     expect(post).toHaveBeenCalledWith('/auth/signup', {
-      email: 'tester@gmail.com', password: 'password1!', nickname: '테스터', fixedCharacterId: 1, emailVerificationToken: 'verification-token',
-    }, { headers: { 'Cache-Control': 'no-store' } });
-    expect(push).toHaveBeenCalledOnce();
-    expect(push).toHaveBeenCalledWith('/login');
+      email: 'tester@gmail.com', password: 'password1!', nickname: '테스터', fixedCharacterId: 1, emailVerificationToken: 'verification-token', agreements: { terms: true, privacy: true },
+    }, { headers: { 'Cache-Control': 'no-store', 'Device-Id': expect.any(String) }, skipAuthRefresh: true });
+    expect(screen.getByRole('heading', { name: '가입이 완료됐어요' })).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: '고양이' })).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: '로그인하기' })).not.toBeInTheDocument();
+    expect(localStorage.getItem(AUTH_TOKEN_KEY)).toBe('signup-token');
+    expect(useAuthStore.getState().user).toMatchObject({ id: '1', email: 'tester@gmail.com', nickname: '테스터', avatarUrl: '/cat.png' });
+    expect(post.mock.calls.filter(([url]) => url === '/auth/login')).toHaveLength(0);
+    expect(push).not.toHaveBeenCalled();
+    await act(async () => vi.advanceTimersByTime(1799));
+    expect(push).not.toHaveBeenCalled();
+    await act(async () => vi.advanceTimersByTime(1));
+    expect(push).toHaveBeenCalledExactlyOnceWith('/feed');
     expect(screen.queryByText('회원가입 성공')).not.toBeInTheDocument();
     expect(window.sessionStorage.getItem(verificationSnapshotKey)).toBeNull();
+  });
+
+  it.each(['legacy', 'storage'] as const)('가입 성공 후 %s 세션 실패는 재가입 없이 로그인으로 이동한다', async failure => {
+    await act(async () => render(<SignupClient />));
+    await verifyEmail();
+    await completeFields();
+    fireEvent.click(screen.getByAltText('캐릭터 고양이'));
+    if (failure === 'legacy') {
+      post.mockImplementationOnce(async () => ({ status: 201, headers: { 'content-type': 'application/json' }, data: { message: '회원가입 성공' } }));
+    } else {
+      const setItem = Storage.prototype.setItem;
+      vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+        if (key === AUTH_TOKEN_KEY) throw new Error('Storage unavailable');
+        setItem.call(this, key, value);
+      });
+    }
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: '회원 가입' })));
+    expect(screen.getByRole('heading', { name: '가입이 완료됐어요' })).toBeInTheDocument();
+    expect(screen.getByText('다시 로그인해 주세요')).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: '로그인하기' })).not.toBeInTheDocument();
+    expect(useAuthStore.getState().isLoggedIn).toBe(false);
+    await act(async () => vi.advanceTimersByTime(1800));
+    expect(push).toHaveBeenCalledExactlyOnceWith('/login');
+    expect(post.mock.calls.filter(([url]) => url === '/auth/signup')).toHaveLength(1);
+    vi.restoreAllMocks();
+  });
+
+  it.each([200, 202, 204])('예상하지 않은 %s 응답은 완료나 세션을 만들지 않는다', async status => {
+    await act(async () => render(<SignupClient />));
+    await verifyEmail();
+    await completeFields();
+    fireEvent.click(screen.getByAltText('캐릭터 고양이'));
+    post.mockImplementationOnce(async () => ({ status, headers: { authorization: 'Bearer unexpected' },
+      data: { message: '처리 중', user: { id: 1, nickname: '테스터', avatarUrl: '/cat.png' } } }));
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: '회원 가입' })));
+    expect(screen.getByText(/가입 결과를 확인하지 못했습니다/)).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: '가입이 완료됐어요' })).not.toBeInTheDocument();
+    expect(useAuthStore.getState().isLoggedIn).toBe(false);
+    expect(localStorage.getItem(AUTH_TOKEN_KEY)).toBeNull();
+    await act(async () => vi.advanceTimersByTime(3000));
+    expect(push).not.toHaveBeenCalled();
+    expect(post.mock.calls.filter(([url]) => url === '/auth/signup')).toHaveLength(1);
+  });
+
+  it.each([
+    ['password1#', true], ['password1^', true], ['password1?', false],
+  ])('PC 비밀번호 %s에 모바일과 같은 규칙을 적용한다', async (password, valid) => {
+    await act(async () => { render(<SignupClient />); });
+    await verifyEmail();
+    change('비밀번호를 입력해주세요', password as string);
+    change('비밀번호를 다시 입력해주세요', password as string);
+    if (valid) expect(screen.queryByText(/영문, 숫자, 특수문자/)).not.toBeInTheDocument();
+    else expect(screen.getByText(/영문, 숫자, 특수문자/)).toBeInTheDocument();
+  });
+
+  it('PC 가입 예약 누락은 이메일 인증을 유지하고 닉네임 중복 확인을 다시 요구한다', async () => {
+    await act(async () => { render(<SignupClient />); });
+    await verifyEmail();
+    await completeFields();
+    fireEvent.click(screen.getByAltText('캐릭터 고양이'));
+    post.mockRejectedValueOnce({ response: { status: 409, data: {
+      code: 'NICKNAME_RESERVATION_REQUIRED', type: 'https://api.pikume.com/problems/user/nickname-reservation-required',
+      title: 'Conflict', status: 409, detail: '닉네임 중복을 다시 확인해 주세요.', instance: '/api/auth/signup',
+    } } });
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: '회원 가입' })));
+    expect(screen.getAllByText('닉네임 중복을 다시 확인해 주세요.')).toHaveLength(1);
+    expect(screen.getByRole('button', { name: '회원 가입' })).toBeDisabled();
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: '중복확인' })));
+    expect(screen.getByRole('button', { name: '회원 가입' })).toBeEnabled();
+  });
+
+  it('완료 화면 해제 시 이동 타이머를 취소한다', async () => {
+    let view!: ReturnType<typeof render>;
+    await act(async () => { view = render(<SignupClient />); });
+    await verifyEmail();
+    await completeFields();
+    fireEvent.click(screen.getByAltText('캐릭터 고양이'));
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: '회원 가입' })));
+    view.unmount();
+    await act(async () => vi.advanceTimersByTime(2000));
+    expect(push).not.toHaveBeenCalled();
+  });
+
+  it('동일한 FIXED 유형의 캐릭터를 이름으로 구분하고 키보드로 선택할 수 있다', async () => {
+    vi.mocked(api.get).mockImplementation(async url => ({ data: url === '/auth/email-domains' ? ['gmail.com'] : [
+      { id: 1, type: 'FIXED', displayImageUrl: '/base_image_1.webp' },
+      { id: 3, type: 'FIXED', displayImageUrl: '/base_image_3.webp' },
+    ] }));
+    await act(async () => { render(<SignupClient />); });
+    await verifyEmail();
+    await completeFields();
+    const fox = screen.getByRole('button', { name: '캐릭터 여우' });
+    const bread = screen.getByRole('button', { name: '캐릭터 빵' });
+    fox.focus();
+    expect(fox).toHaveFocus();
+    fireEvent.keyDown(fox, { key: 'Enter', code: 'Enter' });
+    fireEvent.click(fox);
+    fireEvent.keyUp(fox, { key: 'Enter', code: 'Enter' });
+    expect(fox).toHaveAttribute('aria-pressed', 'true');
+    bread.focus();
+    expect(bread).toHaveFocus();
+    fireEvent.keyDown(bread, { key: ' ', code: 'Space' });
+    fireEvent.keyUp(bread, { key: ' ', code: 'Space' });
+    fireEvent.click(bread);
+    expect(fox).toHaveAttribute('aria-pressed', 'false');
+    expect(bread).toHaveAttribute('aria-pressed', 'true');
+    expect(bread).toHaveAttribute('type', 'button');
+    expect(post.mock.calls.filter(([url]) => url === '/auth/signup')).toHaveLength(0);
+  });
+
+  it('가입 응답 전에는 완료하거나 이동하지 않고 중복 제출을 막는다', async () => {
+    let resolveSignup!: (value: unknown) => void;
+    await act(async () => { render(<SignupClient />); });
+    await verifyEmail();
+    await completeFields();
+    const character = screen.getByRole('button', { name: '캐릭터 고양이' });
+    expect(character).toHaveAttribute('type', 'button');
+    character.focus();
+    fireEvent.click(character);
+    expect(character).toHaveAttribute('aria-pressed', 'true');
+    post.mockImplementationOnce(() => new Promise(resolve => { resolveSignup = resolve; }));
+    fireEvent.click(screen.getByRole('button', { name: '회원 가입' }));
+    expect(screen.getByRole('button', { name: '가입 중...' })).toBeDisabled();
+    expect(character).toBeDisabled();
+    await act(async () => vi.advanceTimersByTime(3000));
+    expect(screen.queryByRole('heading', { name: '가입이 완료됐어요' })).not.toBeInTheDocument();
+    expect(push).not.toHaveBeenCalled();
+    expect(post.mock.calls.filter(([url]) => url === '/auth/signup')).toHaveLength(1);
+    await act(async () => resolveSignup({ status: 201, headers: { 'content-type': 'application/json', authorization: 'Bearer signup-token' },
+      data: { message: '회원가입 성공', user: { id: 1, nickname: '테스터', avatarUrl: '/cat.png' } } }));
+    expect(screen.getByRole('heading', { name: '가입이 완료됐어요' })).toBeInTheDocument();
+    await act(async () => vi.advanceTimersByTime(1800));
+    expect(push).toHaveBeenCalledExactlyOnceWith('/feed');
   });
 
   it('이메일 인증 성공 전에는 저장하지 않고 성공 후 허용된 스냅샷만 저장한다', async () => {
@@ -140,8 +321,8 @@ describe('기존 회원가입 이메일 인증', () => {
     post.mockImplementation(async url => ({ data: url === '/auth/verify-code' ? { message: 'ok' } : sent }));
     await act(async () => render(<SignupClient />));
     await verifyEmail();
-    completeFields();
-    fireEvent.click(screen.getByAltText('캐릭터 CAT'));
+    await completeFields();
+    fireEvent.click(screen.getByAltText('캐릭터 고양이'));
     await act(async () => fireEvent.click(screen.getByRole('button', { name: '회원 가입' })));
 
     expect(post.mock.calls.filter(([url]) => url === '/auth/signup')).toHaveLength(0);
@@ -169,18 +350,15 @@ describe('기존 회원가입 이메일 인증', () => {
   it('가입에서 인증 토큰 필드 오류가 오면 저장값을 지우고 모바일 화면에서 재인증을 요구한다', async () => {
     media.desktop = false;
     await act(async () => render(<SignupClient />));
-    await verifyEmail();
-    completeFields();
-    await act(async () => fireEvent.click(screen.getByRole('button', { name: '다음' })));
-    fireEvent.click(screen.getByAltText('캐릭터 CAT'));
+    await verifyMobileEmail();
+    await completeMobileFields();
     post.mockRejectedValueOnce({ response: { status: 400, data: {
       type: 'about:blank', title: '검증 오류', status: 400, detail: '이메일 인증이 필요합니다.',
       instance: '/api/auth/signup', fieldErrors: { emailVerificationToken: '필수 항목입니다.' },
     } } });
-    await act(async () => fireEvent.click(screen.getByRole('button', { name: '회원 가입' })));
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: '가입하기' })));
     expect(post.mock.calls.filter(([url]) => url === '/auth/signup')).toHaveLength(1);
-    expect(screen.getByRole('button', { name: '다음' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '다음' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '인증번호 받기' })).toBeEnabled();
     expect(screen.getByText('이메일 인증이 필요합니다.')).toBeInTheDocument();
     expect(window.sessionStorage.getItem(verificationSnapshotKey)).toBeNull();
   });
@@ -234,16 +412,21 @@ describe('기존 회원가입 이메일 인증', () => {
     let resolveSignup!: (value: unknown) => void;
     const view = render(<SignupClient />);
     await verifyEmail();
-    completeFields();
-    fireEvent.click(screen.getByAltText('캐릭터 CAT'));
+    await completeFields();
+    fireEvent.click(screen.getByAltText('캐릭터 고양이'));
     post.mockImplementationOnce(() => new Promise(resolve => { resolveSignup = resolve; }));
-    fireEvent.click(screen.getByRole('button', { name: '회원 가입' }));
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: '회원 가입' })));
     route.pathname = '/';
     await act(async () => view.rerender(<SignupClient />));
-    await act(async () => resolveSignup({ data: { message: '회원가입 성공' } }));
+    await act(async () => resolveSignup({
+      status: 201, headers: { authorization: 'Bearer late-token' },
+      data: { message: '회원가입 성공', user: { id: 1, nickname: '테스터', avatarUrl: '/cat.png' } },
+    }));
 
     expect(push).not.toHaveBeenCalled();
     expect(screen.queryByText('회원가입 성공')).not.toBeInTheDocument();
+    expect(localStorage.getItem(AUTH_TOKEN_KEY)).toBeNull();
+    expect(useAuthStore.getState().isLoggedIn).toBe(false);
   });
 
   it('가입 경로 이탈 중 늦은 발송 응답과 완료 처리는 무시한다', async () => {
@@ -289,13 +472,12 @@ describe('기존 회원가입 이메일 인증', () => {
   it('메일함을 확인하기 위한 모바일 내부 단계 이동은 인증을 유지한다', async () => {
     media.desktop = false;
     await act(async () => render(<SignupClient />));
-    await verifyEmail();
-    fireEvent.click(screen.getByLabelText('모두 동의'));
+    await verifyMobileEmail();
+    await act(async () => window.dispatchEvent(new PopStateEvent('popstate', { state: { pikumeSignupStep: 'code' } })));
+    expect(screen.getByLabelText('이메일')).toHaveValue('tester@gmail.com');
     await act(async () => fireEvent.click(screen.getByRole('button', { name: '다음' })));
-    await act(async () => fireEvent.click(screen.getByRole('button', { name: '<' })));
-
-    expect(screen.queryByRole('button', { name: /^(전송|재전송.*|인증)$/ })).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '다음' })).toBeEnabled();
+    expect(screen.getByLabelText('비밀번호')).toBeInTheDocument();
+    expect(post.mock.calls.filter(([url]) => url === '/auth/verify-code')).toHaveLength(1);
   });
 
   it('이전 이메일의 늦은 발송 응답을 무시한다', async () => {
@@ -357,8 +539,8 @@ describe('기존 회원가입 이메일 인증', () => {
   it('가입 요청의 RATE_LIMITED는 현재 검증 토큰을 유지한다', async () => {
     await act(async () => render(<SignupClient />));
     await verifyEmail();
-    completeFields();
-    fireEvent.click(screen.getByAltText('캐릭터 CAT'));
+    await completeFields();
+    fireEvent.click(screen.getByAltText('캐릭터 고양이'));
     post.mockRejectedValueOnce({ response: { status: 429, data: {
       type: 'about:blank', title: '요청 제한', status: 429, detail: '잠시 후 다시 시도해주세요.',
       instance: '/api/auth/signup', code: 'RATE_LIMITED',
@@ -473,8 +655,8 @@ describe('기존 회원가입 이메일 인증', () => {
   it('409 닉네임 충돌은 이메일 중복으로 오인하지 않고 인증 토큰을 유지한다', async () => {
     await act(async () => render(<SignupClient />));
     await verifyEmail();
-    completeFields();
-    fireEvent.click(screen.getByAltText('캐릭터 CAT'));
+    await completeFields();
+    fireEvent.click(screen.getByAltText('캐릭터 고양이'));
     post.mockRejectedValueOnce({ response: { status: 409, data: {
       type: 'https://api.pikume.com/problems/user/nickname-conflict', title: 'Conflict', status: 409,
       detail: '이미 사용 중인 닉네임입니다.', instance: '/api/auth/signup',
@@ -484,14 +666,14 @@ describe('기존 회원가입 이메일 인증', () => {
     expect(screen.getAllByText('이미 사용 중인 닉네임입니다.')).toHaveLength(1);
     expect(screen.getByPlaceholderText('닉네임을 입력해주세요')).toHaveAccessibleDescription('이미 사용 중인 닉네임입니다.');
     expect(screen.queryByRole('button', { name: /^(전송|재전송.*|인증)$/ })).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '회원 가입' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: '회원 가입' })).toBeDisabled();
   });
 
   it('AuthProblemType 이메일 중복 URI는 가입 오류에서 로그인 경로를 안내한다', async () => {
     await act(async () => render(<SignupClient />));
     await verifyEmail();
-    completeFields();
-    fireEvent.click(screen.getByAltText('캐릭터 CAT'));
+    await completeFields();
+    fireEvent.click(screen.getByAltText('캐릭터 고양이'));
     post.mockRejectedValueOnce({ response: { status: 409, data: {
       type: 'https://api.pikume.com/problems/auth/email-already-exists', title: 'Conflict', status: 409,
       detail: '이미 가입된 이메일입니다.', instance: '/api/auth/signup',
@@ -518,8 +700,8 @@ describe('기존 회원가입 이메일 인증', () => {
   it.each(['TOKEN_INVALID', 'TOKEN_EXPIRED', 'TOKEN_ALREADY_USED', 'VERIFICATION_INVALID', 'NICKNAME_ALREADY_IN_USE'])('%s 오류에서 인증 복구 필요 여부를 구분한다', async code => {
     await act(async () => render(<SignupClient />));
     await verifyEmail();
-    completeFields();
-    fireEvent.click(screen.getByAltText('캐릭터 CAT'));
+    await completeFields();
+    fireEvent.click(screen.getByAltText('캐릭터 고양이'));
     post.mockRejectedValueOnce({ response: { data: { type: 'https://api.pikume.com/problems/email-verification/token-invalid', title: '요청 실패', status: 400, detail: '요청을 확인해주세요.', instance: '/api/auth/signup', code } } });
     await act(async () => fireEvent.click(screen.getByRole('button', { name: '회원 가입' })));
     expect(screen.getByText('요청을 확인해주세요.')).toBeInTheDocument();
@@ -535,21 +717,17 @@ describe('기존 회원가입 이메일 인증', () => {
   it('서버가 인증 토큰을 거절하는 VERIFICATION_INVALID에서 모바일 첫 단계로 복구한다', async () => {
     media.desktop = false;
     await act(async () => render(<SignupClient />));
-    await verifyEmail();
-    completeFields();
-    await act(async () => fireEvent.click(screen.getByRole('button', { name: '다음' })));
-    fireEvent.click(screen.getByAltText('캐릭터 CAT'));
+    await verifyMobileEmail();
+    await completeMobileFields();
     post.mockRejectedValueOnce({ response: { status: 400, data: {
       type: 'about:blank', title: '인증 만료', status: 400, detail: '이메일 인증을 다시 해주세요.',
       instance: '/api/auth/signup', code: 'VERIFICATION_INVALID',
     } } });
-    await act(async () => fireEvent.click(screen.getByRole('button', { name: '회원 가입' })));
-
-    expect(screen.getByRole('button', { name: '다음' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: '전송' })).toBeEnabled();
-    expect(screen.queryByPlaceholderText('인증코드를 입력하세요')).not.toBeInTheDocument();
-    await act(async () => fireEvent.click(screen.getByRole('button', { name: '전송' })));
-    expect(screen.getByPlaceholderText('인증코드를 입력하세요')).toBeInTheDocument();
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: '가입하기' })));
+    expect(screen.getByRole('button', { name: '인증번호 받기' })).toBeEnabled();
+    expect(screen.queryByLabelText('인증번호')).not.toBeInTheDocument();
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: '인증번호 받기' })));
+    expect(screen.getByLabelText('인증번호')).toBeInTheDocument();
   });
 
   it.each([
@@ -573,5 +751,28 @@ describe('기존 회원가입 이메일 인증', () => {
     await act(async () => vi.advanceTimersByTime(1000));
     expect(screen.getByRole('button', { name: '전송' })).toBeEnabled();
   });
+
+
+it.each(['terms', 'privacy'] as const)('약관 %s 오류는 해당 항목만 해제하고 인증과 예약을 유지한다', async field => {
+  await act(async () => render(<SignupClient />));
+  await verifyEmail();
+  await completeFields();
+  fireEvent.click(screen.getByAltText('캐릭터 고양이'));
+  post.mockRejectedValueOnce({ response: { status: 400, data: {
+    type: 'about:blank', title: '입력 오류', status: 400, detail: '동의를 확인해주세요.',
+    instance: '/api/auth/signup', fieldErrors: { [`agreements.${field}`]: '동의를 확인해주세요.' },
+  } } });
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: '회원 가입' })));
+  expect(screen.getByText('동의를 확인해주세요.')).toBeInTheDocument();
+  const selected = screen.getByRole('checkbox', { name: field === 'terms' ? '이용약관 동의' : '개인정보 취급방침 동의' });
+  expect(selected).not.toBeChecked();
+  expect(screen.getByRole('checkbox', { name: field === 'terms' ? '개인정보 취급방침 동의' : '이용약관 동의' })).toBeChecked();
+  expect(screen.getByRole('button', { name: '회원 가입' })).toBeDisabled();
+  fireEvent.click(selected);
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: '회원 가입' })));
+  expect(screen.getByRole('heading', { name: '가입이 완료됐어요' })).toBeInTheDocument();
+  expect(post.mock.calls.filter(([url]) => url === '/auth/signup/nickname-reservations')).toHaveLength(1);
+  expect(post.mock.calls.filter(([url]) => url === '/auth/signup')).toHaveLength(2);
+});
 
 });

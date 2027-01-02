@@ -22,6 +22,7 @@ export interface AuthFormProps {
   values: AuthValues;
   handleSubmit?: () => void;
   isLoading?: boolean;
+  isSubmitting?: boolean;
   isEmailVerified: boolean;
   isVerificationSent: boolean;
   handleSendVerification: () => void;
@@ -30,7 +31,7 @@ export interface AuthFormProps {
   agreements: Agreements;
   handleAgreeAllChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
   handleAgreementChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
-  errors?: { email?: string; password?: string; passwordConfirm?: string };
+  errors?: { email?: string; password?: string; passwordConfirm?: string; terms?: string; privacy?: string };
   emailDomains?: string[];
   isSendingVerification?: boolean;
   isVerifyingCode?: boolean;

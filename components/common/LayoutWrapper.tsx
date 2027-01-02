@@ -30,7 +30,7 @@ const LayoutWrapper = ({ children }: { children: React.ReactNode }) => {
   }, [pathname]);
 
   useEffect(() => {
-    if (isClient && isLoggedIn && hideNavOnPaths.includes(pathname)) {
+    if (isClient && isLoggedIn && pathname !== '/signup' && hideNavOnPaths.includes(pathname)) {
       router.replace('/');
     }
   }, [isClient, isLoggedIn, pathname, router]);
@@ -48,7 +48,7 @@ const LayoutWrapper = ({ children }: { children: React.ReactNode }) => {
 
   const shouldHideNav = hideNavOnPaths.includes(pathname);
 
-  if (isLoggedIn && hideNavOnPaths.includes(pathname)) {
+  if (isLoggedIn && pathname !== '/signup' && hideNavOnPaths.includes(pathname)) {
     return null; // 리다이렉트 중에는 아무것도 렌더링하지 않음
   }
 

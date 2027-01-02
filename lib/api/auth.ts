@@ -1,4 +1,4 @@
-import { beginLoginSession, commitAuthSession, markLedgerLoggingOut } from '@/lib/auth/sessionLedger';
+import { assertSessionCurrent, beginLoginSession, commitAuthSession, markLedgerLoggingOut } from '@/lib/auth/sessionLedger';
 import { verifyBearerUser } from '@/lib/auth/verifyBearer';
 import api from '@/lib/api/api';
 import {
@@ -9,7 +9,7 @@ import { hasMismatchedTokenOwner, isRefreshRejected, refreshAccessTokenWhileLock
 import useAuthStore from '@/components/store/authStore';
 import { clearDiaryDraftsForUser } from '@/lib/utils/diaryDraft';
 import generateUUID from '@/lib/utils/uuidGenerator';
-import { PwdResetRequest } from '@/types/auth';
+import { PwdResetRequest, type Agreements } from '@/types/auth';
 import { EmailVerificationRequest } from '@/types/auth';
 import type {
   User,
@@ -25,15 +25,77 @@ interface SignupData {
   nickname: string;
   character: string;
   emailVerificationToken: string;
+  agreements: Agreements;
 }
 
-export const signup = async (data: SignupData): Promise<MessageResponse> => {
-  const { character, ...rest } = data;
-  const response = await api.post<MessageResponse>('/auth/signup', {
-    ...rest,
-    fixedCharacterId: Number(character),
-  }, { headers: { 'Cache-Control': 'no-store' } });
-  return response.data;
+export class SignupSessionChangedError extends Error {
+  constructor() {
+    super('로그인 상태가 변경되어 가입 요청을 중단했습니다.');
+    this.name = 'SignupSessionChangedError';
+  }
+}
+
+type SignupResponse = MessageResponse & { user?: User };
+
+// 가입과 로그인은 같은 쿠키 잠금과 검증된 세션 원장을 사용한다.
+export const signup = (data: SignupData, isCurrent: () => boolean = () => true) => {
+  const expected = getAuthSession();
+  const finishAttempt = beginLocalLoginAttempt();
+  return withAuthCookieLock(async () => {
+    const current = getAuthSession();
+    if (expected.token || current.token || current.loggingOut || current.uncertain ||
+        !sameSession(expected, current)) throw new SignupSessionChangedError();
+    if (!isCurrent()) throw new Error('가입 화면이 변경되었습니다.');
+    if (!data.agreements.terms || !data.agreements.privacy) throw new Error('필수 약관에 동의해주세요.');
+    await assertSessionCurrent(current, true);
+    const { snapshot } = await beginLoginSession();
+    if (!isCurrent()) throw new Error('가입 화면이 변경되었습니다.');
+    let deviceId = getDeviceId();
+    if (!deviceId) {
+      deviceId = generateUUID();
+      localStorage.setItem('deviceId', deviceId);
+    }
+    const { character, ...rest } = data;
+    const response = await api.post<SignupResponse>('/auth/signup', {
+      ...rest, fixedCharacterId: Number(character),
+    }, { headers: { 'Cache-Control': 'no-store', 'Device-Id': deviceId }, skipAuthRefresh: true });
+    const contentType = String(response.headers?.['content-type'] ?? '').split(';', 1)[0].trim().toLowerCase();
+    const confirmed = response.status === 201 && contentType === 'application/json' &&
+      !!response.data && typeof response.data === 'object' && !Array.isArray(response.data) &&
+      typeof response.data.message === 'string' && !!response.data.message.trim();
+    let sessionReady = false;
+    if (confirmed && isCurrent()) {
+      const header = response.headers?.authorization;
+      const token = typeof header === 'string' && header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+      const user = response.data.user;
+      const rawId: unknown = user?.id;
+      const userId = typeof rawId === 'string' && rawId.trim() ? rawId :
+        typeof rawId === 'number' && Number.isFinite(rawId) ? String(rawId) : '';
+      if (token && user && userId && typeof user.nickname === 'string' && user.nickname.trim()) {
+        try {
+          await verifyBearerUser(token, userId);
+          const latest = getAuthSession();
+          if (!isCurrent() || !sameSession(snapshot, latest) || latest.revision !== snapshot.revision ||
+              latest.token !== snapshot.token || latest.loggingOut) throw new AuthSessionChangedError();
+          const next = { ...newAuthSession(token, userId), generation: (snapshot.generation ?? 0) + 1 };
+          await commitAuthSession(next, snapshot, true);
+          useAuthStore.getState().login({ ...user, id: userId, email: user.email || data.email,
+            avatar: user.avatar || user.avatarUrl || '' });
+          sessionReady = true;
+        } catch {
+          // 계정 생성은 확정됐다. 세션 확인이나 저장 실패는 로그인 화면에서 복구한다.
+          const latest = getAuthSession();
+          if (latest.userId === userId && latest.token === token && !sameSession(latest, snapshot)) {
+            try {
+              await commitAuthSession(newAuthSession(null), latest);
+              useAuthStore.getState().logout();
+            } catch { /* 다른 탭의 새 세션은 건드리지 않는다. */ }
+          }
+        }
+      }
+    }
+    return { confirmed, sessionReady };
+  }).finally(finishAttempt);
 };
 
 export const sendSignUpVerificationEmail = async (

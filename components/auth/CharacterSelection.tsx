@@ -3,19 +3,25 @@
 import React, { useState, useEffect } from 'react';
 import { getFixedCharacters, FixedCharacter } from '@/lib/api/character';
 import Image from 'next/image';
+import { characterName } from '@/lib/utils/characterName';
 
 interface CharacterSelectionProps {
     handleChange: (input: string) => (e: { target: { value: string } }) => void;
     values: {
         character: string;
     };
+    disabled?: boolean;
+    onCharacterSelected?: (character: FixedCharacter) => void;
+    characters?: FixedCharacter[];
 }
 
-const CharacterSelection = ({ handleChange, values }: CharacterSelectionProps) => {
-  const [characters, setCharacters] = useState<FixedCharacter[]>([]);
-  const [selected, setSelected] = useState(values.character);
+const CharacterSelection = ({ handleChange, values, disabled = false, onCharacterSelected, characters: suppliedCharacters }: CharacterSelectionProps) => {
+  const [loadedCharacters, setCharacters] = useState<FixedCharacter[]>([]);
+  const characters = suppliedCharacters ?? loadedCharacters;
+  const selected = values.character;
 
   useEffect(() => {
+    if (suppliedCharacters) return;
     const fetchCharacters = async () => {
       try {
         const data = await getFixedCharacters();
@@ -27,12 +33,14 @@ const CharacterSelection = ({ handleChange, values }: CharacterSelectionProps) =
       }
     };
     fetchCharacters();
-  }, []);
+  }, [suppliedCharacters]);
 
   const handleSelect = (characterId: number) => {
+    if (disabled) return;
     const idAsString = String(characterId);
-    setSelected(idAsString);
     handleChange('character')({ target: { value: idAsString } });
+    const character = characters.find(item => item.id === characterId);
+    if (character) onCharacterSelected?.(character);
   }
 
   return (
@@ -44,10 +52,13 @@ const CharacterSelection = ({ handleChange, values }: CharacterSelectionProps) =
 
       <div className="grid grid-cols-2 gap-4 mb-8">
         {characters.map((char, index) => (
-          <div
+          <button
+            type="button"
             key={char.id}
             className={`relative border-2 rounded-lg p-4 cursor-pointer flex justify-center items-center h-32
               ${selected === String(char.id) ? 'border-black' : 'border-gray-300 dark:border-gray-600'}`}
+            disabled={disabled}
+            aria-pressed={selected === String(char.id)}
             onClick={() => handleSelect(char.id)}
           >
             {selected === String(char.id) && (
@@ -57,18 +68,18 @@ const CharacterSelection = ({ handleChange, values }: CharacterSelectionProps) =
             )}
             <Image
               src={char.displayImageUrl}
-              alt={`캐릭터 ${char.type}`}
+              alt={`캐릭터 ${characterName(char)}`}
               width={700}
               height={150}
               className="object-contain w-full h-full"
               loading={index < 2 ? "eager" : "lazy"}
               // priority={index < 2}
             />
-          </div>
+          </button>
         ))}
       </div>
     </>
   );
 };
 
-export default CharacterSelection; 
+export default CharacterSelection;

@@ -74,7 +74,7 @@ describe('실제 인증 복구와 공유 원장', () => {
     store.getState().login(user);
     await store.getState().checkAuth();
     const router = { replace: vi.fn(), back: vi.fn() };
-    vi.doMock('next/navigation', () => ({ useRouter: () => router }));
+    vi.doMock('next/navigation', () => ({ useRouter: () => router, usePathname: () => '/diary/1/edit' }));
     vi.doMock('next/image', () => ({ default: () => null }));
     vi.doMock('@/lib/api/diary', () => ({ getDiaryById: vi.fn().mockResolvedValue({
       diaryId: 1, content: '원래 일기', status: 'PUBLIC', imgUrls: [], userId: 'a', isOwner: true,
