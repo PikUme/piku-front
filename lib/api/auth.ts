@@ -1,5 +1,9 @@
 import api from '@/lib/api/api';
-import { AUTH_TOKEN_KEY } from '@/lib/constants';
+import {
+  clearSessionLogoutMark, getAuthSession, getDeviceId, getLogoutOwner, markSessionLoggingOut, newAuthSession,
+  sameSession, withAuthCookieLock, writeAuthSession,
+} from '@/lib/auth/sessionCoordinator';
+import { hasMismatchedTokenOwner, isRefreshRejected, refreshAccessTokenWhileLocked } from '@/lib/auth/tokenManager';
 import useAuthStore from '@/components/store/authStore';
 import { clearDiaryDraftsForUser } from '@/lib/utils/diaryDraft';
 import generateUUID from '@/lib/utils/uuidGenerator';
@@ -92,20 +96,51 @@ interface LoginData {
   password: string;
 }
 
-export const login = async (data: LoginData) => {
-  let deviceId = localStorage.getItem('deviceId');
+export const login = (data: LoginData) => withAuthCookieLock(async () => {
+  let deviceId = getDeviceId();
   if (!deviceId) {
-      deviceId = generateUUID(); // 브라우저 지원
-      localStorage.setItem('deviceId', deviceId);
+    deviceId = generateUUID();
+    localStorage.setItem('deviceId', deviceId);
   }
-
-  const response = await api.post('/auth/login', data, {
-    headers: {
-      'Device-Id': deviceId,
-    },
-  });
+  const previous = getAuthSession();
+  if (previous.token) writeAuthSession({ ...previous, uncertain: true });
+  let response;
+  try {
+    response = await api.post('/auth/login', data, {
+      headers: { 'Device-Id': deviceId },
+      skipAuthRefresh: true,
+    });
+  } catch (error) {
+    const status = (error as { response?: { status?: number } }).response?.status;
+    if (previous.token && status && status < 500) {
+      writeAuthSession(previous);
+    }
+    throw error;
+  }
+  const header = response.headers['authorization'];
+  const token = typeof header === 'string' && header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+  if (!token || !response.data?.user) throw new Error('인증 정보가 올바르지 않습니다.');
+  const userId = response.data.user.id;
+  if (typeof userId !== 'string' || !userId.trim()) throw new Error('인증 정보가 올바르지 않습니다.');
+  const next = newAuthSession(token, userId);
+  try {
+    try { writeAuthSession(next); }
+    catch {
+      // 세션 저장 공간이 부족할 때만 이전 사용자 캐시를 비우고 다시 저장한다.
+      localStorage.removeItem('auth-storage');
+      writeAuthSession(next);
+    }
+  } catch (error) {
+    localStorage.removeItem('piku-auth-session-v1');
+    localStorage.removeItem('am');
+    localStorage.removeItem('auth-storage');
+    try { useAuthStore.getState().logout(); } catch { /* 저장소 오류 */ }
+    throw error;
+  }
+  try { useAuthStore.getState().login(response.data.user); }
+  catch { localStorage.removeItem('auth-storage'); }
   return response;
-};
+});
 
 export const getCurrentUser = async (options?: { fresh?: boolean; signal?: AbortSignal }): Promise<User> => {
   const response = options?.fresh || options?.signal
@@ -124,65 +159,88 @@ export const getCurrentUser = async (options?: { fresh?: boolean; signal?: Abort
 // 탭의 메모리 상태는 다른 탭의 로그인으로 오래된 값이 될 수 있다.
 const getStoredLogoutUserId = (): string | undefined => {
   try {
-    const token = localStorage.getItem(AUTH_TOKEN_KEY);
+    const token = getAuthSession().token;
     if (!token?.trim()) return undefined;
     const stored = JSON.parse(localStorage.getItem('auth-storage') ?? 'null') as {
       state?: { isLoggedIn?: unknown; user?: { id?: unknown } };
     } | null;
     const id = stored?.state?.user?.id;
+    const session = getAuthSession();
     if (stored?.state?.isLoggedIn !== true || typeof id !== 'string' || !id.trim() ||
-        localStorage.getItem(AUTH_TOKEN_KEY) !== token) return undefined;
+        (session.userId && session.userId !== id) || session.token !== token) return undefined;
     return id;
   } catch {
     return undefined;
   }
 };
 
-export const logout = async (): Promise<void> => {
-  // 저장된 현재 세션의 계정만 정리한다. 확인할 수 없으면 초안을 보존한다.
-  const userId = getStoredLogoutUserId();
-  const screenUserId = useAuthStore.getState().user?.id;
-  if (userId) {
-    try {
-      // 서버 응답을 기다리는 동안 다른 탭이 다시 저장하지 못하게 한다.
-      if (getStoredLogoutUserId() === userId) localStorage.removeItem('auth-storage');
-    } catch {
-      // 저장소 오류가 로그아웃을 막지 않는다.
+export const logout = (): Promise<void> => {
+  const expected = getAuthSession();
+  const owner = hasMismatchedTokenOwner(expected) ? undefined :
+    getLogoutOwner(expected) ?? expected.userId ?? getStoredLogoutUserId();
+  if (expected.token) markSessionLoggingOut(expected, owner);
+  return withAuthCookieLock(async () => {
+    const current = getAuthSession();
+    if (!sameSession(expected, current)) return;
+    // 저장된 현재 세션의 계정만 정리한다. 확인할 수 없으면 초안을 보존한다.
+    const userId = hasMismatchedTokenOwner(current) ? undefined : owner ?? getLogoutOwner(current);
+    const screenUserId = useAuthStore.getState().user?.id;
+    // 표시가 저장되지 않아도 잠금 안에서 서버 로그아웃을 진행한다.
+    markSessionLoggingOut(current, userId);
+    if (userId) {
+      try {
+        if (getStoredLogoutUserId() === userId) localStorage.removeItem('auth-storage');
+      } catch { /* 저장소 오류는 로그아웃을 막지 않는다. */ }
+      try { clearDiaryDraftsForUser(userId); } catch { /* 동일 */ }
     }
-    try {
-      clearDiaryDraftsForUser(userId);
-    } catch {
-      // 저장소 오류가 로그아웃을 막지 않는다.
-    }
-  }
-  // 다른 탭에서 계정이 바뀌었어도 현재 화면의 이탈 경고를 해제한다.
-  for (const id of new Set([userId, screenUserId])) {
-    if (typeof id === 'string' && id.trim()) {
-      window.dispatchEvent(new CustomEvent('diary-drafts-logout', { detail: { userId: id } }));
-    }
-  }
-  try {
-    localStorage.removeItem('deviceId');
-    const token = localStorage.getItem(AUTH_TOKEN_KEY);
-    await api.post('/auth/logout', undefined, {
-      guardFreshAuth: true,
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-    });
-  } catch {
-    // 서버 로그아웃 실패 시에도 로컬 로그아웃을 진행한다.
-  } finally {
-    const currentUserId = getStoredLogoutUserId();
-    if (!currentUserId || currentUserId === userId) {
-      if (userId) {
-        try {
-          clearDiaryDraftsForUser(userId);
-        } catch {
-          // 저장소 오류가 로그아웃을 막지 않는다.
-        }
+    for (const id of new Set([userId, screenUserId])) {
+      if (typeof id === 'string' && id.trim()) {
+        window.dispatchEvent(new CustomEvent('diary-drafts-logout', { detail: { userId: id } }));
       }
-      if (currentUserId === userId && userId) localStorage.removeItem('auth-storage');
-      localStorage.removeItem(AUTH_TOKEN_KEY);
-      window.location.href = '/login';
     }
-  }
+    const deviceId = getDeviceId();
+    const sendLogout = (token: string | null) => api.post('/auth/logout', undefined, {
+      guardFreshAuth: true,
+      skipAuthRefresh: true,
+      headers: {
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(deviceId ? { 'Device-Id': deviceId } : {}),
+      },
+    });
+    try {
+      try {
+        await sendLogout(current.token);
+      } catch (error) {
+        if (!current.token || !isRefreshRejected(error) || !sameSession(current, getAuthSession())) throw error;
+        // 잠금 안에서 한 번 갱신하고 같은 기기의 로그아웃을 재시도한다.
+        const refreshed = await refreshAccessTokenWhileLocked(current, true);
+        await sendLogout(refreshed);
+      }
+    } catch {
+      // 서버 로그아웃 실패에도 로컬 세션은 종료한다.
+    } finally {
+      if (sameSession(current, getAuthSession())) {
+        if (userId) {
+          try { clearDiaryDraftsForUser(userId); } catch { /* 동일 */ }
+        }
+        const anonymous = newAuthSession(null);
+        // 먼저 기존 토큰을 제거하면 저장 공간이 없어도 이전 세션은 복구되지 않는다.
+        localStorage.removeItem('piku-auth-session-v1');
+        localStorage.removeItem('am');
+        localStorage.removeItem('auth-storage');
+        localStorage.removeItem('deviceId');
+        try { writeAuthSession(anonymous); } catch { /* 저장 공간 오류 */ }
+        try { useAuthStore.getState().logout(); } catch { /* 저장 공간 오류 */ }
+        window.location.href = '/login';
+      }
+    }
+  }).then(() => { clearSessionLogoutMark(expected); });
+};
+
+
+// 탭 종료로 남은 로그아웃은 같은 잠금에서 현재 세션을 다시 확인해 마무리한다.
+export const resumeInterruptedLogout = (expected: ReturnType<typeof getAuthSession>) => {
+  const current = getAuthSession();
+  if (!current.loggingOut || !sameSession(expected, current)) return Promise.resolve();
+  return logout();
 };

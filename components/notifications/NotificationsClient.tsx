@@ -21,6 +21,7 @@ import { Trash2, Loader2, Check } from 'lucide-react';
 import useNotificationStore from '../store/notificationStore';
 import useAuthStore from '../store/authStore';
 import AnonymousProfileIcon from '@/components/common/AnonymousProfileIcon';
+import { getAuthSession, sameSession, type AuthSession } from '@/lib/auth/sessionCoordinator';
 import { publishUnreadCountToSseWorker } from '@/lib/sse/sseSharedWorkerClient';
 
 const RESOURCE_NOT_FOUND =
@@ -49,6 +50,11 @@ const NotificationsClient = () => {
   const [selectedDiary, setSelectedDiary] = useState<DiaryDetail | null>(null);
   const [isLoadingDetail, setIsLoadingDetail] = useState(false);
   const isLoadingDetailRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
   const isDetailSkeletonVisible = useDelayedLoading(isLoadingDetail);
   const isDesktop = useMediaQuery({ query: '(min-width: 768px)' });
   useBodyScrollLock(Boolean(selectedDiary || isDetailSkeletonVisible));
@@ -70,30 +76,57 @@ const NotificationsClient = () => {
 
   const notifications = data?.pages.flatMap((page) => page.content) || [];
 
-  const publishCurrentUnreadCount = () => {
-    publishUnreadCountToSseWorker(useNotificationStore.getState().unreadCount);
+  const publishCurrentUnreadCount = (session: AuthSession) => {
+    publishUnreadCountToSseWorker(useNotificationStore.getState().unreadCount, session.id);
+  };
+
+  const isCurrentSession = (session: AuthSession) => {
+    const current = getAuthSession();
+    return !current.loggingOut && sameSession(session, current);
+  };
+  const updateUnreadAfterChange = (session: AuthSession) => {
+    decrementUnreadCount();
+    publishCurrentUnreadCount(session);
+  };
+  const requireCurrentSession = (session: AuthSession) => {
+    if (!isCurrentSession(session)) throw new Error('인증 세션이 변경되었습니다.');
   };
 
   const readMutation = useMutation({
-    mutationFn: markNotificationAsRead,
-    onSuccess: () => {
+    mutationFn: async ({ id, session }: { id: number; session: AuthSession }) => {
+      requireCurrentSession(session);
+      await markNotificationAsRead(id);
+    },
+    onSuccess: (_result, { session }) => {
+      if (!isCurrentSession(session)) return;
       queryClient.invalidateQueries({ queryKey: ['notifications'] });
+      updateUnreadAfterChange(session);
     },
   });
 
   const readAllMutation = useMutation({
-    mutationFn: markAllNotificationsAsRead,
-    onSuccess: () => {
+    mutationFn: async (session: AuthSession) => {
+      requireCurrentSession(session);
+      await markAllNotificationsAsRead();
+      return session;
+    },
+    onSuccess: session => {
+      if (!isCurrentSession(session)) return;
       queryClient.invalidateQueries({ queryKey: ['notifications'] });
       setUnreadCount(0);
-      publishUnreadCountToSseWorker(0);
+      publishUnreadCountToSseWorker(0, session.id);
     },
   });
 
   const deleteMutation = useMutation({
-    mutationFn: deleteNotification,
-    onSuccess: () => {
+    mutationFn: async ({ id, session }: { id: number; session: AuthSession; unread: boolean }) => {
+      requireCurrentSession(session);
+      await deleteNotification(id);
+    },
+    onSuccess: (_result, { session, unread }) => {
+      if (!isCurrentSession(session)) return;
       queryClient.invalidateQueries({ queryKey: ['notifications'] });
+      if (unread) updateUnreadAfterChange(session);
     },
   });
 
@@ -111,12 +144,15 @@ const NotificationsClient = () => {
   };
 
   const handleNotificationClick = async (notification: Notification) => {
+    const session = getAuthSession();
+    const isCurrent = () => mountedRef.current && isCurrentSession(session);
+    if (!isCurrent()) return;
     if (!notification.isRead) {
       try {
-        await readMutation.mutateAsync(notification.id);
-        decrementUnreadCount();
-        publishCurrentUnreadCount();
+        await readMutation.mutateAsync({ id: notification.id, session });
+        if (!isCurrent()) return;
       } catch (error) {
+        if (!isCurrent()) return;
         if (hasProblemType(error, RESOURCE_NOT_FOUND)) {
           queryClient.invalidateQueries({ queryKey: ['notifications'] });
         } else {
@@ -135,8 +171,9 @@ const NotificationsClient = () => {
       setIsLoadingDetail(true);
       try {
         const diary = await getDiaryById(notification.relatedDiaryId);
-        setSelectedDiary(diary);
+        if (isCurrent()) setSelectedDiary(diary);
       } catch (error) {
+        if (!isCurrent()) return;
         console.error('일기 정보를 불러오는데 실패했습니다:', error);
         alert(getApiErrorMessage(error, '일기 정보를 불러오는데 실패했습니다.'));
       } finally {
@@ -147,7 +184,7 @@ const NotificationsClient = () => {
     }
 
     const url = await resolveNotificationNavigationPath(notification);
-    if (url) {
+    if (url && isCurrent()) {
       router.push(url);
     }
   };
@@ -185,14 +222,11 @@ const NotificationsClient = () => {
 
   const handleDeleteClick = (e: React.MouseEvent, notification: Notification) => {
     e.stopPropagation();
-    deleteMutation.mutate(notification.id, {
-      onSuccess: () => {
-        if (!notification.isRead) {
-          decrementUnreadCount();
-          publishCurrentUnreadCount();
-        }
-      },
+    const session = getAuthSession();
+    const isCurrent = () => mountedRef.current && !getAuthSession().loggingOut && sameSession(session, getAuthSession());
+    deleteMutation.mutate({ id: notification.id, session, unread: !notification.isRead }, {
       onError: (error) => {
+        if (!isCurrent()) return;
         if (hasProblemType(error, RESOURCE_NOT_FOUND)) {
           queryClient.invalidateQueries({ queryKey: ['notifications'] });
           return;
@@ -204,7 +238,7 @@ const NotificationsClient = () => {
   };
 
   const handleMarkAllAsRead = () => {
-    readAllMutation.mutate();
+    readAllMutation.mutate(getAuthSession());
   };
 
   // Intersection Observer를 사용한 무한스크롤

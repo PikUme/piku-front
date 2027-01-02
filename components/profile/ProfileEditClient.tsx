@@ -1,6 +1,9 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
+import { getAuthSession } from '@/lib/auth/sessionCoordinator';
+import { isCurrentAccountSession } from '@/lib/auth/tokenManager';
+import axios from 'axios';
 import { useRouter } from 'next/navigation';
 import { UserProfileResponseDTO } from '@/types/profile';
 import {
@@ -33,6 +36,7 @@ const ProfileEditClient = ({
 }: ProfileEditClientProps) => {
   const router = useRouter();
   const { user, login: updateUserInStore } = useAuthStore();
+  const formSession = useRef(getAuthSession());
   const [nickname, setNickname] = useState(profileData.nickname);
   const [isNicknameAvailable, setIsNicknameAvailable] = useState<boolean | null>(
     null,
@@ -110,6 +114,8 @@ const ProfileEditClient = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!user || user.id !== profileData.userId ||
+        !isCurrentAccountSession(formSession.current, user.id)) return;
     if (nickname !== originalNickname && isNicknameAvailable !== true) {
       alert('닉네임 중복 확인을 통과해야 합니다.');
       return;
@@ -132,8 +138,9 @@ const ProfileEditClient = ({
     }
 
     try {
-      const updatedProfile = await updateUserProfile(payload);
-      if (user) {
+      const updatedProfile = await updateUserProfile(payload, { userId: user.id, session: formSession.current });
+      if (isCurrentAccountSession(formSession.current, user.id) &&
+          useAuthStore.getState().user?.id === user.id) {
         const updatedUser = {
           ...user,
           nickname: updatedProfile.newNickname || user.nickname,
@@ -144,6 +151,7 @@ const ProfileEditClient = ({
         router.push(`/profile/${user.id}`);
       }
     } catch (error) {
+      if (axios.isCancel(error) || !isCurrentAccountSession(formSession.current, user.id)) return;
       const nicknameFieldError =
         getFieldError(error, 'newNickname') ?? getFieldError(error, 'nickname');
 

@@ -11,12 +11,12 @@ vi.mock('axios', () => ({
 
 const mockPost = vi.mocked(axios.post);
 
-describe('tokenManager refreshAccessToken', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    localStorage.clear();
-  });
+beforeEach(() => {
+  vi.clearAllMocks();
+  localStorage.clear();
+});
 
+describe('tokenManager refreshAccessToken', () => {
   it('네트워크 오류로 재발급 요청이 실패하면 기존 토큰을 유지한다', async () => {
     const networkError = new Error('Network Error');
     localStorage.setItem(AUTH_TOKEN_KEY, 'existing-access-token');
@@ -43,7 +43,9 @@ it('재발급 중 계정이 바뀌면 새 토큰을 덮어쓰지 않는다', asy
   let resolveRefresh!: (value: unknown) => void;
   mockPost.mockReturnValueOnce(new Promise(resolve => { resolveRefresh = resolve; }));
   const refreshing = refreshAccessToken();
-  localStorage.setItem(AUTH_TOKEN_KEY, 'token-b');
+  await vi.waitFor(() => expect(mockPost).toHaveBeenCalled());
+  const { writeAuthSession, newAuthSession } = await import('../sessionCoordinator');
+  writeAuthSession(newAuthSession('token-b'));
   resolveRefresh({ headers: { authorization: 'Bearer token-a2' } });
   await expect(refreshing).rejects.toThrow('인증 계정');
   expect(localStorage.getItem(AUTH_TOKEN_KEY)).toBe('token-b');

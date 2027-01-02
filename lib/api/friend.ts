@@ -9,6 +9,7 @@ import {
   FriendshipStatus,
 } from '@/types/friend';
 import api from '@/lib/api/api';
+import { getAuthSession } from '@/lib/auth/sessionCoordinator';
 import type { OffsetPageResponse } from '@/types/api';
 
 const pendingFriendRequestByUserId = new Map<
@@ -28,14 +29,15 @@ export const getFriends = async (page: number, size: number): Promise<PaginatedF
       totalElements: response.data.totalElements,
     };
   } catch (error) {
-    console.error('친구 목록 조회 오류:', error);
     throw error;
   }
 };
 
 // 친구 요청
 export const sendFriendRequest = async (userId: string): Promise<FriendRequestResponseDto> => {
-  const pendingRequest = pendingFriendRequestByUserId.get(userId);
+  const session = getAuthSession();
+  const key = JSON.stringify([session.id, userId]);
+  const pendingRequest = pendingFriendRequestByUserId.get(key);
 
   if (pendingRequest) {
     return pendingRequest;
@@ -43,17 +45,19 @@ export const sendFriendRequest = async (userId: string): Promise<FriendRequestRe
 
   const requestData: FriendRequestDto = { toUserId: userId };
   const requestPromise = api
-    .post('/relation', requestData)
+    .post('/relation', requestData, ...(session.token ? [{
+      authSession: (({ token: _token, ...stamp }) => stamp)(session),
+      headers: { Authorization: `Bearer ${session.token}` },
+    }] : []))
     .then(response => response.data)
     .catch(error => {
-      console.error('친구 요청 오류:', error);
       throw error;
     })
     .finally(() => {
-      pendingFriendRequestByUserId.delete(userId);
+      pendingFriendRequestByUserId.delete(key);
     });
 
-  pendingFriendRequestByUserId.set(userId, requestPromise);
+  pendingFriendRequestByUserId.set(key, requestPromise);
 
   return requestPromise;
 };
@@ -73,7 +77,6 @@ export const getFriendRequests = async (
       totalElements: response.data.totalElements,
     };
   } catch (error) {
-    console.error('받은 친구 요청 목록 조회 오류:', error);
     throw error;
   }
 };
@@ -85,7 +88,6 @@ export const acceptFriendRequest = async (userId: string): Promise<FriendRequest
     const response = await api.post('/relation', requestData);
     return response.data;
   } catch (error) {
-    console.error('친구 요청 수락 오류:', error);
     throw error;
   }
   };
@@ -96,7 +98,6 @@ export const rejectFriendRequest = async (userId: string): Promise<FriendRequest
     const response = await api.delete(`/relation/requests/${userId}`);
     return response.data;
   } catch (error) {
-    console.error('친구 요청 거절 오류:', error);
     throw error;
   }
 };
@@ -105,7 +106,6 @@ export const deleteFriend = async (userId: string): Promise<void> => {
   try {
     await api.delete(`/relation/${userId}`);
   } catch (error) {
-    console.error('친구 삭제 오류:', error);
     throw error;
   }
 };
@@ -118,7 +118,6 @@ export const cancelFriendRequest = async (
     const response = await api.delete(`/relation/cancel/${userId}`);
     return response.data;
   } catch (error) {
-    console.error('친구 요청 취소 오류:', error);
     throw error;
   }
 };

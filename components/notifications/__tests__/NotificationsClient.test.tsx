@@ -165,11 +165,12 @@ const renderClient = () => {
     },
   });
 
-  return render(
+  const result = render(
     <QueryClientProvider client={queryClient}>
       <NotificationsClient />
     </QueryClientProvider>,
   );
+  return { ...result, queryClient };
 };
 
 describe('NotificationsClient', () => {
@@ -223,7 +224,7 @@ describe('NotificationsClient', () => {
       expect(mockMarkNotificationAsRead).toHaveBeenCalledWith(1);
       expect(mockDecrementUnreadCount).toHaveBeenCalledTimes(1);
     });
-    expect(mockPublishUnreadCountToSseWorker).toHaveBeenCalledWith(2);
+    expect(mockPublishUnreadCountToSseWorker).toHaveBeenCalledWith(2, expect.any(String));
     expect(mockPush).not.toHaveBeenCalled();
   });
 
@@ -249,7 +250,7 @@ describe('NotificationsClient', () => {
       expect(markAllNotificationsAsRead).toHaveBeenCalledTimes(1);
     });
 
-    expect(mockPublishUnreadCountToSseWorker).toHaveBeenCalledWith(0);
+    expect(mockPublishUnreadCountToSseWorker).toHaveBeenCalledWith(0, expect.any(String));
   });
 
   it('읽음 처리 성공 시 렌더 시점이 아니라 현재 store의 unread count를 전파한다', async () => {
@@ -269,7 +270,7 @@ describe('NotificationsClient', () => {
     await waitFor(() => {
       expect(mockMarkNotificationAsRead).toHaveBeenCalledWith(1);
     });
-    expect(mockPublishUnreadCountToSseWorker).toHaveBeenCalledWith(0);
+    expect(mockPublishUnreadCountToSseWorker).toHaveBeenCalledWith(0, expect.any(String));
   });
 
   it('COMMENT 알림 클릭 시 페이지 이동 대신 일기 모달을 연다', async () => {
@@ -672,4 +673,103 @@ describe('NotificationsClient', () => {
       vi.useRealTimers();
     }
   });
+});
+
+it.each(['success', 'canceled'])('계정 전환 뒤 읽음 %s 응답은 화면을 변경하지 않는다', async outcome => {
+  vi.clearAllMocks();
+  const { newAuthSession, writeAuthSession } = await import('@/lib/auth/sessionCoordinator');
+  localStorage.clear();
+  writeAuthSession(newAuthSession('access-a', 'a'));
+  mockGetNotifications.mockResolvedValue(makePage([makeNotification()]));
+  let finish!: () => void;
+  mockMarkNotificationAsRead.mockReturnValue(new Promise((resolve, reject) => {
+    finish = () => outcome === 'success' ? resolve(undefined) : reject(new Error('canceled'));
+  }));
+  const alert = vi.spyOn(window, 'alert').mockImplementation(() => {});
+  renderClient();
+  fireEvent.click(await screen.findByText('liked your diary'));
+  await waitFor(() => expect(mockMarkNotificationAsRead).toHaveBeenCalled());
+  writeAuthSession(newAuthSession('access-b', 'b'));
+  await act(async () => { finish(); });
+  expect(mockDecrementUnreadCount).not.toHaveBeenCalled();
+  expect(mockGetDiaryById).not.toHaveBeenCalled();
+  expect(mockPush).not.toHaveBeenCalled();
+  expect(alert).not.toHaveBeenCalled();
+  alert.mockRestore();
+  localStorage.clear();
+});
+
+it.each(['read', 'all', 'delete'] as const)('%s 클릭 직후 계정이 바뀌면 변경 요청을 실행하지 않는다', async action => {
+  const { newAuthSession, writeAuthSession } = await import('@/lib/auth/sessionCoordinator');
+  vi.clearAllMocks();
+  localStorage.clear();
+  writeAuthSession(newAuthSession('access-a', 'a'));
+  mockGetNotifications.mockResolvedValue(makePage([makeNotification({ message: 'notification' })]));
+  renderClient();
+  await screen.findByText('notification', { exact: false });
+  const target = action === 'all' ? screen.getByText('모두 읽기')
+    : action === 'delete' ? screen.getAllByRole('button')[1]
+    : screen.getByText('notification', { exact: false });
+  await act(async () => {
+    fireEvent.click(target);
+    writeAuthSession(newAuthSession('access-b', 'b'));
+    await new Promise(resolve => setTimeout(resolve, 0));
+  });
+  expect(markNotificationAsRead).not.toHaveBeenCalled();
+  expect(markAllNotificationsAsRead).not.toHaveBeenCalled();
+  expect(deleteNotification).not.toHaveBeenCalled();
+  expect(mockDecrementUnreadCount).not.toHaveBeenCalled();
+  expect(mockSetUnreadCount).not.toHaveBeenCalled();
+  localStorage.clear();
+});
+
+it.each(
+  (['read', 'all', 'delete'] as const).flatMap(action =>
+    (['same', 'switched', 'logout'] as const).map(session => ({ action, session })),
+  ),
+)('$action 발송 뒤 화면 이탈과 $session 세션에서 전역 상태만 갱신한다', async ({ action, session }) => {
+  const { newAuthSession, writeAuthSession, markSessionLoggingOut, clearSessionLogoutMark } =
+    await import('@/lib/auth/sessionCoordinator');
+  vi.clearAllMocks();
+  localStorage.clear();
+  const original = newAuthSession('access-a', 'a');
+  writeAuthSession(original);
+  mockUnreadCountState.value = 3;
+  mockDecrementUnreadCount.mockImplementation(() => { mockUnreadCountState.value--; });
+  mockSetUnreadCount.mockImplementation((count: number) => { mockUnreadCountState.value = count; });
+  mockGetNotifications.mockResolvedValue(makePage([makeNotification({ message: 'notification' })]));
+  let finish!: () => void;
+  const pending = new Promise<void>(resolve => { finish = resolve; });
+  const operation = action === 'read' ? mockMarkNotificationAsRead
+    : action === 'all' ? vi.mocked(markAllNotificationsAsRead) : mockDeleteNotification;
+  operation.mockReturnValue(pending);
+  const { unmount, queryClient } = renderClient();
+  const invalidate = vi.spyOn(queryClient, 'invalidateQueries');
+  try {
+    await screen.findByText('notification', { exact: false });
+    const target = action === 'all' ? screen.getByText('모두 읽기')
+      : action === 'delete' ? screen.getAllByRole('button')[1]
+      : screen.getByText('notification', { exact: false });
+    fireEvent.click(target);
+    await waitFor(() => expect(operation).toHaveBeenCalledTimes(1));
+    unmount();
+    if (session === 'switched') writeAuthSession(newAuthSession('access-b', 'b'));
+    if (session === 'logout') markSessionLoggingOut(original);
+    await act(async () => { finish(); });
+    if (session === 'same') {
+      await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ['notifications'] }));
+      expect(mockUnreadCountState.value).toBe(action === 'all' ? 0 : 2);
+      expect(mockPublishUnreadCountToSseWorker).toHaveBeenCalledWith(action === 'all' ? 0 : 2, original.id);
+    } else {
+      expect(invalidate).not.toHaveBeenCalled();
+      expect(mockUnreadCountState.value).toBe(3);
+      expect(mockPublishUnreadCountToSseWorker).not.toHaveBeenCalled();
+    }
+    expect(mockGetDiaryById).not.toHaveBeenCalled();
+    expect(mockPush).not.toHaveBeenCalled();
+  } finally {
+    clearSessionLogoutMark(original);
+    localStorage.clear();
+    queryClient.clear();
+  }
 });

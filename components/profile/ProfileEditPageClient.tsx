@@ -1,32 +1,49 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useSyncExternalStore } from 'react';
 import { useRouter } from 'next/navigation';
 import { ChevronLeft } from 'lucide-react';
 import ProfileEditClient from '@/components/profile/ProfileEditClient';
 import { UserProfileResponseDTO } from '@/types/profile';
 import useAuthStore from '@/components/store/authStore';
 import { getUserProfile } from '@/lib/api/user';
+import { getAuthSession } from '@/lib/auth/sessionCoordinator';
+import { isCurrentAccountSession } from '@/lib/auth/tokenManager';
+
+const subscribeToSession = (notify: () => void) => {
+  window.addEventListener('piku-auth-session', notify);
+  window.addEventListener('storage', notify);
+  return () => {
+    window.removeEventListener('piku-auth-session', notify);
+    window.removeEventListener('storage', notify);
+  };
+};
+const getSessionId = () => getAuthSession().id;
+const getServerSessionId = () => 'anonymous';
 
 const ProfileEditPageClient = () => {
   const router = useRouter();
   const { user } = useAuthStore();
-  const [profileData, setProfileData] = useState<UserProfileResponseDTO | null>(
-    null,
-  );
+  const sessionId = useSyncExternalStore(subscribeToSession, getSessionId, getServerSessionId);
+  const [profile, setProfile] = useState<{ sessionId: string; data: UserProfileResponseDTO } | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
+    let active = true;
+    const session = getAuthSession();
     const fetchProfile = async () => {
-      if (user?.id) {
+      if (user?.id && session.id === sessionId && isCurrentAccountSession(session, user.id)) {
         try {
           const data = await getUserProfile(user.id);
-          setProfileData(data);
+          const profileUserId = data.userId || data.id;
+          if (active && isCurrentAccountSession(session, user.id) && profileUserId === user.id) {
+            setProfile({ sessionId, data: { ...data, userId: profileUserId } });
+          }
         } catch (error) {
           console.error('프로필 정보를 불러오는데 실패했습니다:', error);
           // TODO: 에러 처리 UI 추가
         } finally {
-          setIsLoading(false);
+          if (active) setIsLoading(false);
         }
       } else {
         // 로그인 되어있지 않으면 로그인 페이지로 이동
@@ -37,7 +54,8 @@ const ProfileEditPageClient = () => {
       }
     };
     fetchProfile();
-  }, [user, router]);
+    return () => { active = false; };
+  }, [user?.id, sessionId, router]);
 
   const Header = () => (
     <header className="sticky top-0 z-10 flex items-center justify-center p-4 border-b bg-white xl:hidden">
@@ -48,7 +66,7 @@ const ProfileEditPageClient = () => {
     </header>
   );
 
-  if (isLoading || !profileData) {
+  if (isLoading || !profile || profile.sessionId !== sessionId || profile.data.userId !== user?.id) {
     return (
       <>
         <Header />
@@ -62,9 +80,9 @@ const ProfileEditPageClient = () => {
   return (
     <>
       <Header />
-      <ProfileEditClient profileData={profileData} />
+      <ProfileEditClient key={sessionId} profileData={profile.data} />
     </>
   );
 };
 
-export default ProfileEditPageClient; 
+export default ProfileEditPageClient;

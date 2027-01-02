@@ -224,13 +224,15 @@ describe('createSseSharedWorkerController', () => {
 
     controller.connectPort(firstPort);
     controller.connectPort(secondPort);
-    connect(firstPort, 'tab-1');
-    connect(secondPort, 'tab-2');
+    const session = { id: 'a', revision: 0, token: 'access' };
+    firstPort.receive({ type: 'CONNECT', clientId: 'tab-1', token: 'access', serverUrl: '/api', session });
+    secondPort.receive({ type: 'CONNECT', clientId: 'tab-2', token: 'access', serverUrl: '/api', session });
     eventSources[0].onmessage?.({ data: '5' });
 
     secondPort.receive({
       type: 'UNREAD_COUNT_CHANGED',
       clientId: 'tab-2',
+      sessionId: 'a',
       count: 2,
     });
 
@@ -244,11 +246,143 @@ describe('createSseSharedWorkerController', () => {
     });
 
     controller.connectPort(latePort);
-    connect(latePort, 'tab-3');
+    latePort.receive({ type: 'CONNECT', clientId: 'tab-3', token: 'access', serverUrl: '/api', session });
 
     expect(latePort.postMessage).toHaveBeenCalledWith({
       type: 'SET_UNREAD_COUNT',
       count: 2,
     });
   });
+});
+
+it('503 이후 최신 실패 세대를 전달하고 중복 갱신 성공으로 재연결하지 않는다', () => {
+  vi.useFakeTimers();
+  const sources: MockEventSource[] = [];
+  const controller = createSseSharedWorkerController({ createEventSource: (url, options) => {
+    const source = new MockEventSource(url, options);
+    sources.push(source);
+    return source;
+  } });
+  const port = new MockPort();
+  controller.connectPort(port);
+  const initial = { id: 'session', generation: 1, revision: 0, token: 'access' };
+  const failed = { ...initial, failureId: 'failure' };
+  const renewed = { ...initial, revision: 1, token: 'new' };
+  try {
+    port.receive({ type: 'CONNECT', clientId: 'tab', token: 'access', serverUrl: '/api', session: initial });
+    sources[0].onerror?.({ status: 401 });
+    port.receive({ type: 'TOKEN_REFRESH_FAILED', clientId: 'tab', hasAccessToken: true, session: failed });
+    vi.advanceTimersByTime(3000);
+    sources[1].onerror?.({ status: 401 });
+    expect(port.postMessage).toHaveBeenLastCalledWith({ type: 'REQUEST_TOKEN_REFRESH', session: failed });
+    port.receive({ type: 'TOKEN_REFRESHED', clientId: 'tab', token: 'new', session: renewed });
+    const count = sources.length;
+    port.receive({ type: 'TOKEN_REFRESHED', clientId: 'tab', token: 'new', session: renewed });
+    expect(sources).toHaveLength(count);
+  } finally {
+    port.receive({ type: 'DISCONNECT', clientId: 'tab' });
+    vi.useRealTimers();
+  }
+});
+
+it.each(['CONNECT', 'VISIBILITY_VISIBLE'] as const)('새 계정 %s 이후 이전 갱신 대기를 해제한다', mode => {
+  vi.useFakeTimers();
+  const sources: MockEventSource[] = [];
+  const controller = createSseSharedWorkerController({ createEventSource: (url, options) => {
+    const source = new MockEventSource(url, options);
+    sources.push(source);
+    return source;
+  } });
+  const a = new MockPort(), b = new MockPort();
+  const old = { id: 'a', generation: 1, revision: 0, token: 'a-token' };
+  const next = { id: 'b', generation: 2, revision: 0, token: 'b-token' };
+  try {
+    controller.connectPort(a); controller.connectPort(b);
+    a.receive({ type: 'CONNECT', clientId: 'a', token: 'a-token', serverUrl: '/api', session: old });
+    sources[0].onmessage?.({ data: '8' });
+    sources[0].onerror?.({ status: 401 });
+    if (mode === 'CONNECT') {
+      b.receive({ type: 'CONNECT', clientId: 'b', token: 'b-token', serverUrl: '/api', session: next });
+    } else {
+      b.receive({ type: 'CONNECT', clientId: 'b', token: 'a-token', serverUrl: '/api', session: old });
+      b.postMessage.mockClear();
+      b.receive({ type: 'VISIBILITY_VISIBLE', clientId: 'b', token: 'b-token', session: next });
+    }
+    sources[1].onopen?.();
+    a.receive({ type: 'TOKEN_REFRESHED', clientId: 'a', token: 'a-new', session: { ...old, revision: 1 } });
+    a.receive({ type: 'DISCONNECT', clientId: 'a' });
+    vi.advanceTimersByTime(15000);
+    expect(b.postMessage.mock.calls.filter(([m]) => m.type === 'REQUEST_TOKEN_REFRESH')).toHaveLength(0);
+    expect(b.postMessage).not.toHaveBeenCalledWith({ type: 'SET_UNREAD_COUNT', count: 8 });
+    expect(sources).toHaveLength(2);
+  } finally {
+    b.receive({ type: 'DISCONNECT', clientId: 'b' });
+    vi.useRealTimers();
+  }
+});
+
+
+it('로그아웃 시작 시 연결을 닫고 이전 탭과 갱신 응답으로 연결을 복원하지 않는다', () => {
+  const sources: MockEventSource[] = [];
+  const controller = createSseSharedWorkerController({ createEventSource: (url, options) => {
+    const source = new MockEventSource(url, options);
+    sources.push(source);
+    return source;
+  } });
+  const a = new MockPort(), b = new MockPort();
+  const session = { id: 'a', generation: 1, revision: 0, token: 'access' };
+  try {
+    controller.connectPort(a); controller.connectPort(b);
+    a.receive({ type: 'CONNECT', clientId: 'a', token: 'access', serverUrl: '/api', session });
+    b.receive({ type: 'CONNECT', clientId: 'b', token: 'access', serverUrl: '/api', session });
+    sources[0].onerror?.({ status: 401 });
+    const leaving = { ...session, loggingOut: true };
+    a.receive({ type: 'SESSION_CHANGED', clientId: 'a', session: leaving });
+    expect(sources[0].close).toHaveBeenCalled();
+    b.receive({ type: 'VISIBILITY_VISIBLE', clientId: 'b', token: 'access', session });
+    b.receive({ type: 'TOKEN_REFRESHED', clientId: 'b', token: 'late', session: { ...session, revision: 1, token: 'late' } });
+    expect(sources).toHaveLength(1);
+    const next = { id: 'b', generation: 2, revision: 0, token: 'new-account' };
+    b.receive({ type: 'SESSION_CHANGED', clientId: 'b', session: next });
+    expect(sources).toHaveLength(2);
+    expect(sources[1].options.headers?.Authorization).toBe('Bearer new-account');
+    sources[0].onmessage?.({ data: '99' });
+    expect(b.postMessage).not.toHaveBeenCalledWith({ type: 'SET_UNREAD_COUNT', count: 99 });
+  } finally {
+    a.receive({ type: 'DISCONNECT', clientId: 'a' });
+    b.receive({ type: 'DISCONNECT', clientId: 'b' });
+    vi.useRealTimers();
+  }
+});
+
+it('새 세션 연결 후 지연된 이전 배지 메시지와 로그아웃 중 변경을 무시한다', () => {
+  const sources: MockEventSource[] = [];
+  const controller = createSseSharedWorkerController({ createEventSource: (url, options) => {
+    const source = new MockEventSource(url, options);
+    sources.push(source);
+    return source;
+  } });
+  const a = new MockPort(), b = new MockPort();
+  const old = { id: 'a', generation: 1, revision: 0, token: 'a-token' };
+  const next = { id: 'b', generation: 2, revision: 0, token: 'b-token' };
+  try {
+    controller.connectPort(a); controller.connectPort(b);
+    a.receive({ type: 'CONNECT', clientId: 'a', token: old.token, serverUrl: '/api', session: old });
+    b.receive({ type: 'CONNECT', clientId: 'b', token: old.token, serverUrl: '/api', session: old });
+    b.receive({ type: 'SESSION_CHANGED', clientId: 'b', session: next });
+    sources[1].onmessage?.({ data: '13' });
+    b.postMessage.mockClear();
+    a.receive({ type: 'UNREAD_COUNT_CHANGED', clientId: 'a', sessionId: 'a', count: 4 });
+    expect(b.postMessage).not.toHaveBeenCalled();
+    a.receive({ type: 'UNREAD_COUNT_CHANGED', clientId: 'a', sessionId: 'b', count: 12 });
+    expect(b.postMessage).toHaveBeenCalledWith({ type: 'SET_UNREAD_COUNT', count: 12 });
+    b.receive({ type: 'SESSION_CHANGED', clientId: 'b', session: { ...next, loggingOut: true } });
+    b.postMessage.mockClear();
+    a.receive({ type: 'UNREAD_COUNT_CHANGED', clientId: 'a', sessionId: 'b', count: 2 });
+    expect(b.postMessage).not.toHaveBeenCalled();
+  } finally {
+    a.receive({ type: 'DISCONNECT', clientId: 'a' });
+    b.receive({ type: 'DISCONNECT', clientId: 'b' });
+    vi.useRealTimers();
+  }
 });

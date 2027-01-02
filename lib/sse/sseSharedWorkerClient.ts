@@ -1,3 +1,4 @@
+import type { AuthSession } from '@/lib/auth/sessionCoordinator';
 import type {
   SseTabToWorkerMessage,
   SseWorkerToTabMessage,
@@ -5,15 +6,17 @@ import type {
 
 interface SseSharedWorkerConnectionOptions {
   token: string;
+  session?: AuthSession;
   serverUrl: string;
   onMessage: (message: SseWorkerToTabMessage) => void;
 }
 
 interface SseSharedWorkerConnection {
   clientId: string;
-  notifyVisible: (token: string | null) => void;
-  postTokenRefreshSucceeded: (token: string) => void;
-  postTokenRefreshFailed: (hasAccessToken: boolean) => void;
+  notifyVisible: (token: string | null, session?: AuthSession) => void;
+  postSessionChanged: (session: AuthSession) => void;
+  postTokenRefreshSucceeded: (token: string, session?: AuthSession) => void;
+  postTokenRefreshFailed: (hasAccessToken: boolean, session?: AuthSession) => void;
   dispose: () => void;
 }
 
@@ -43,7 +46,7 @@ const postToActiveWorker = (message: SseTabToWorkerMessage) => {
   activePort?.postMessage(message);
 };
 
-export const publishUnreadCountToSseWorker = (count: number) => {
+export const publishUnreadCountToSseWorker = (count: number, sessionId: string) => {
   if (!activeClientId) {
     return;
   }
@@ -51,12 +54,14 @@ export const publishUnreadCountToSseWorker = (count: number) => {
   postToActiveWorker({
     type: 'UNREAD_COUNT_CHANGED',
     clientId: activeClientId,
+    sessionId,
     count,
   });
 };
 
 export const createSseSharedWorkerConnection = ({
   token,
+  session,
   serverUrl,
   onMessage,
 }: SseSharedWorkerConnectionOptions): SseSharedWorkerConnection | null => {
@@ -91,27 +96,38 @@ export const createSseSharedWorkerConnection = ({
       clientId,
       token,
       serverUrl,
+      ...(session ? { session } : {}),
     } satisfies SseTabToWorkerMessage);
 
     return {
       clientId,
-      notifyVisible: (visibleToken) => {
+      notifyVisible: (visibleToken, currentSession) => {
         port.postMessage({
           type: 'VISIBILITY_VISIBLE',
           clientId,
           token: visibleToken,
+          ...(currentSession ? { session: currentSession } : {}),
         } satisfies SseTabToWorkerMessage);
       },
-      postTokenRefreshSucceeded: (newToken) => {
+      postSessionChanged: (currentSession) => {
+        port.postMessage({
+          type: 'SESSION_CHANGED',
+          clientId,
+          session: currentSession,
+        } satisfies SseTabToWorkerMessage);
+      },
+      postTokenRefreshSucceeded: (newToken, currentSession) => {
         port.postMessage({
           type: 'TOKEN_REFRESHED',
           clientId,
           token: newToken,
+          ...(currentSession ? { session: currentSession } : {}),
         } satisfies SseTabToWorkerMessage);
       },
-      postTokenRefreshFailed: (hasAccessToken) => {
+      postTokenRefreshFailed: (hasAccessToken, currentSession) => {
         port.postMessage({
           type: 'TOKEN_REFRESH_FAILED',
+          ...(currentSession ? { session: currentSession } : {}),
           clientId,
           hasAccessToken,
         } satisfies SseTabToWorkerMessage);
