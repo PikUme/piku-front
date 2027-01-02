@@ -17,16 +17,17 @@ const ProfileEditPageClient = () => {
   const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
+    let active = true;
     const fetchProfile = async () => {
       if (user?.id) {
         try {
           const data = await getUserProfile(user.id);
-          setProfileData(data);
+          if (active) setProfileData(data);
         } catch (error) {
           console.error('프로필 정보를 불러오는데 실패했습니다:', error);
           // TODO: 에러 처리 UI 추가
         } finally {
-          setIsLoading(false);
+          if (active) setIsLoading(false);
         }
       } else {
         // 로그인 되어있지 않으면 로그인 페이지로 이동
@@ -37,6 +38,7 @@ const ProfileEditPageClient = () => {
       }
     };
     fetchProfile();
+    return () => { active = false; };
   }, [user, router]);
 
   const Header = () => (
@@ -48,7 +50,7 @@ const ProfileEditPageClient = () => {
     </header>
   );
 
-  if (isLoading || !profileData) {
+  if (isLoading || !profileData || profileData.userId !== user?.id) {
     return (
       <>
         <Header />
@@ -62,9 +64,9 @@ const ProfileEditPageClient = () => {
   return (
     <>
       <Header />
-      <ProfileEditClient profileData={profileData} />
+      <ProfileEditClient key={profileData.userId} profileData={profileData} />
     </>
   );
 };
 
-export default ProfileEditPageClient; 
+export default ProfileEditPageClient;

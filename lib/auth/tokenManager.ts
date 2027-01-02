@@ -38,6 +38,12 @@ export const hasMismatchedTokenOwner = (session: AuthSession) => {
   return Boolean(subject && owner && subject !== owner);
 };
 
+export const isCurrentAccountSession = (expected: AuthSession, userId: string) => {
+  const current = getAuthSession();
+  return Boolean(current.token && !current.loggingOut && sameSession(expected, current) &&
+    sessionOwner(current) === userId && !hasMismatchedTokenOwner(current));
+};
+
 const statusOf = (error: unknown) =>
   (error as { response?: { status?: number } } | null)?.response?.status;
 

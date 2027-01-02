@@ -1,15 +1,17 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NETWORK_ERROR_MESSAGE } from '@/lib/utils/apiError';
 import ProfileEditClient from '../ProfileEditClient';
 import type { UserProfileResponseDTO } from '@/types/profile';
 import { FriendshipStatus } from '@/types/friend';
+import { newAuthSession, writeAuthSession } from '@/lib/auth/sessionCoordinator';
 
-const { mockPush, mockBack, mockLogin, checkNicknameAvailability, updateUserProfile } =
+const { mockPush, mockBack, mockLogin, mockGetState, checkNicknameAvailability, updateUserProfile } =
   vi.hoisted(() => ({
     mockPush: vi.fn(),
     mockBack: vi.fn(),
     mockLogin: vi.fn(),
+    mockGetState: vi.fn(),
     checkNicknameAvailability: vi.fn(),
     updateUserProfile: vi.fn(),
   }));
@@ -35,15 +37,7 @@ vi.mock('../auth/CharacterSelection', () => ({
 }));
 
 vi.mock('../../store/authStore', () => ({
-  default: () => ({
-    user: {
-      id: 'user-1',
-      email: 'tester@example.com',
-      nickname: '기존닉네임',
-      avatar: '',
-    },
-    login: mockLogin,
-  }),
+  default: Object.assign(() => mockGetState(), { getState: mockGetState }),
 }));
 
 const profileData: UserProfileResponseDTO = {
@@ -61,7 +55,43 @@ const profileData: UserProfileResponseDTO = {
 describe('ProfileEditClient', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    localStorage.clear();
+    writeAuthSession(newAuthSession('access-a', 'user-1'));
+    mockGetState.mockReturnValue({
+      user: { id: 'user-1', email: 'tester@example.com', nickname: '기존닉네임', avatar: '' },
+      login: mockLogin,
+    });
     vi.spyOn(window, 'alert').mockImplementation(() => {});
+  });
+
+  it('다른 탭의 새 세션이 먼저 저장되면 이전 폼을 전송하지 않는다', async () => {
+    checkNicknameAvailability.mockResolvedValue({ success: true, message: '사용 가능' });
+    render(<ProfileEditClient profileData={profileData} />);
+    fireEvent.change(screen.getByLabelText('닉네임'), { target: { value: '새닉네임' } });
+    fireEvent.click(screen.getByRole('button', { name: '중복확인' }));
+    await screen.findByText('사용 가능');
+    writeAuthSession(newAuthSession('access-b', 'user-2'));
+    fireEvent.click(screen.getByRole('button', { name: '저장' }));
+    expect(updateUserProfile).not.toHaveBeenCalled();
+    expect(mockLogin).not.toHaveBeenCalled();
+  });
+
+  it('저장 응답 전에 계정이 바뀌면 이전 폼의 결과를 스토어에 적용하지 않는다', async () => {
+    let finish!: (value: unknown) => void;
+    updateUserProfile.mockReturnValue(new Promise(resolve => { finish = resolve; }));
+    checkNicknameAvailability.mockResolvedValue({ success: true, message: '사용 가능' });
+    render(<ProfileEditClient profileData={profileData} />);
+    fireEvent.change(screen.getByLabelText('닉네임'), { target: { value: '새닉네임' } });
+    fireEvent.click(screen.getByRole('button', { name: '중복확인' }));
+    await screen.findByText('사용 가능');
+    fireEvent.click(screen.getByRole('button', { name: '저장' }));
+    expect(updateUserProfile).toHaveBeenCalledTimes(1);
+    writeAuthSession(newAuthSession('access-b', 'user-2'));
+    mockGetState.mockReturnValue({ user: { id: 'user-2' }, login: mockLogin });
+    await act(async () => { finish({ success: true, newNickname: '새닉네임' }); });
+    expect(mockLogin).not.toHaveBeenCalled();
+    expect(mockPush).not.toHaveBeenCalled();
+    expect(window.alert).not.toHaveBeenCalled();
   });
 
   it('닉네임 중복 확인 실패 시 ProblemDetail.detail을 노출한다', async () => {

@@ -1,4 +1,6 @@
 import type { AuthSession } from '@/lib/auth/sessionCoordinator';
+import { isCurrentAccountSession } from '@/lib/auth/tokenManager';
+import { CanceledError } from 'axios';
 import {
   UserProfileResponseDTO,
   NicknameAvailabilityResponseDTO,
@@ -26,8 +28,15 @@ export const checkNicknameAvailability = async (
 
 export const updateUserProfile = async (
   data: UpdateProfilePayload,
+  owner: { userId: string; session: AuthSession },
 ): Promise<UpdateProfileResponseDTO> => {
-  const response = await api.patch(`/users/profile`, data);
+  if (!isCurrentAccountSession(owner.session, owner.userId)) throw new CanceledError();
+  const { token, ...stamp } = owner.session;
+  const response = await api.patch('/users/profile', data, {
+    authSession: stamp,
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!isCurrentAccountSession(owner.session, owner.userId)) throw new CanceledError();
   return response.data;
 };
 
@@ -39,4 +48,4 @@ export const registerFCMToken = async (userId: string, token: string, deviceId: 
     headers: { Authorization: `Bearer ${accessToken}` },
   });
   return response.data;
-}; 
+};
