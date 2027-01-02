@@ -74,7 +74,7 @@ describe('가입 닉네임 예약', () => {
     post.mockImplementation(async url => {
       if (url === '/auth/send-verification/sign-up') return { data: sent };
       if (url === '/auth/verify-code') return { data: verified };
-      return { data: { message: '회원가입이 완료되었습니다.' } };
+      return { status: 201, headers: { 'content-type': 'application/json' }, data: { message: '회원가입이 완료되었습니다.' } };
     });
   });
 
@@ -93,7 +93,7 @@ describe('가입 닉네임 예약', () => {
       if (url === '/auth/signup/nickname-reservations') {
         return { data: { nickname: '테스터', expiresAt: '2026-09-28T00:10:00Z' } };
       }
-      return { data: { message: '회원가입이 완료되었습니다.' } };
+      return { status: 201, headers: { 'content-type': 'application/json' }, data: { message: '회원가입이 완료되었습니다.' } };
     });
     await act(async () => render(<SignupClient />));
     await sendAndVerify();
@@ -168,7 +168,7 @@ describe('가입 닉네임 예약', () => {
       if (url === '/auth/signup/nickname-reservations') {
         return { data: { nickname: '테스터', expiresAt: '2026-09-28T00:12:00Z' } };
       }
-      return { data: { message: '회원가입이 완료되었습니다.' } };
+      return { status: 201, headers: { 'content-type': 'application/json' }, data: { message: '회원가입이 완료되었습니다.' } };
     });
     vi.mocked(api.get).mockImplementation(async url => ({
       data: url === '/auth/email-domains' ? ['example.test'] : [{ id: 1, type: 'CAT', displayImageUrl: '/cat.png' }],
@@ -210,7 +210,7 @@ describe('가입 닉네임 예약', () => {
         }
         return { data: { nickname: '테스터', expiresAt: '2026-09-28T00:10:00Z' } };
       }
-      return { data: { message: '회원가입이 완료되었습니다.' } };
+      return { status: 201, headers: { 'content-type': 'application/json' }, data: { message: '회원가입이 완료되었습니다.' } };
     });
     await act(async () => render(<SignupClient />));
     await sendAndVerify();
@@ -243,7 +243,7 @@ describe('가입 닉네임 예약', () => {
           code: 'NICKNAME_RESERVATION_UNAVAILABLE', detail: '닉네임 예약을 확인할 수 없습니다.', instance: '/api/auth/signup/nickname-reservations',
         } } };
       }
-      return { data: { message: '회원가입이 완료되었습니다.' } };
+      return { status: 201, headers: { 'content-type': 'application/json' }, data: { message: '회원가입이 완료되었습니다.' } };
     });
     await act(async () => render(<SignupClient />));
     await sendAndVerify();
@@ -274,7 +274,7 @@ describe('가입 닉네임 예약', () => {
           code: 'VERIFICATION_UNAVAILABLE', detail: '인증 상태를 확인할 수 없습니다.', instance: '/api/auth/signup/nickname-reservations',
         } } };
       }
-      return { data: { message: '회원가입이 완료되었습니다.' } };
+      return { status: 201, headers: { 'content-type': 'application/json' }, data: { message: '회원가입이 완료되었습니다.' } };
     });
     await act(async () => render(<SignupClient />));
     await sendAndVerify();
@@ -308,7 +308,7 @@ describe('가입 닉네임 예약', () => {
         reservationCount += 1;
         return reservationCount === 1 ? oldReservation.promise : newReservation.promise;
       }
-      return { data: { message: '회원가입이 완료되었습니다.' } };
+      return { status: 201, headers: { 'content-type': 'application/json' }, data: { message: '회원가입이 완료되었습니다.' } };
     });
     const { rerender } = render(<SignupClient />);
     await sendAndVerify();

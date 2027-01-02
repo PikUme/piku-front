@@ -9,6 +9,7 @@ const DesktopView = ({
   values,
   handleSubmit,
   isLoading,
+  isSubmitting,
   isEmailVerified,
   isVerificationSent,
   handleSendVerification,
@@ -48,6 +49,7 @@ const DesktopView = ({
           handleAgreementChange={handleAgreementChange}
           errors={errors}
           emailDomains={emailDomains}
+          isSubmitting={isSubmitting}
           isSendingVerification={isSendingVerification}
           isLoading={isLoading}
           isVerifyingCode={isVerifyingCode}

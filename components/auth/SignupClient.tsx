@@ -29,6 +29,7 @@ import {
 const AUTH_EMAIL_ALREADY_EXISTS_TYPE = 'https://api.pikume.com/problems/auth/email-already-exists';
 const AUTH_INVALID_EMAIL_TYPE = 'https://api.pikume.com/problems/auth/invalid-email';
 const NICKNAME_CONFLICT_TYPE = 'https://api.pikume.com/problems/user/nickname-conflict';
+const SIGNUP_RESULT_UNKNOWN_MESSAGE = '가입 결과를 확인하지 못했습니다. 자동으로 다시 제출하지 않았습니다. 로그인 화면에서 가입 여부를 확인해주세요.';
 const NICKNAME_CONFLICT_MESSAGE = '이미 사용 중인 닉네임입니다.';
 const isNicknameConflict = (error: unknown) => {
   const problem = getProblemDetail(error);
@@ -80,7 +81,13 @@ const SignupClient = () => {
     character: '',
     verificationCode: '',
   });
-  const [errors, setErrors] = useState({ email: '', password: '', passwordConfirm: '' });
+  const [errors, setErrors] = useState({
+    email: '',
+    password: '',
+    passwordConfirm: '',
+    terms: '',
+    privacy: '',
+  });
   const [emailDomains, setEmailDomains] = useState<string[]>([]);
   const [isHydrated, setIsHydrated] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -340,19 +347,28 @@ const SignupClient = () => {
   };
   
   const handleAgreeAllChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (signupPending.current) return;
     const { checked } = e.target;
     setAgreements({
       terms: checked,
       privacy: checked,
     });
+    if (checked) {
+      setErrors(previous => ({ ...previous, terms: '', privacy: '' }));
+    }
   };
 
   const handleAgreementChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (signupPending.current) return;
     const { name, checked } = e.target;
+    if (name !== 'terms' && name !== 'privacy') return;
     setAgreements((prev) => ({
       ...prev,
       [name]: checked,
     }));
+    if (checked) {
+      setErrors(previous => ({ ...previous, [name]: '' }));
+    }
   };
 
   const handleSendVerification = async () => {
@@ -605,8 +621,12 @@ const SignupClient = () => {
     let redirecting = false;
     try {
       const { verificationCode, passwordConfirm, ...signupData } = values;
-      await signup({ ...signupData, emailVerificationToken: emailVerification.token });
+      const result = await signup({ ...signupData, emailVerificationToken: emailVerification.token, agreements });
       if (requestVersion !== emailRequestVersion.current) return;
+      if (!result) {
+        setMessage(SIGNUP_RESULT_UNKNOWN_MESSAGE);
+        return;
+      }
       clearSignupVerificationSnapshot();
       clearNicknameReservation();
       setEmailVerification(null);
@@ -615,8 +635,26 @@ const SignupClient = () => {
     } catch (error) {
       if (requestVersion !== emailRequestVersion.current) return;
       const errorMessage = getApiErrorMessage(error, '회원가입에 실패했습니다.');
-      const code = getProblemDetail(error)?.code;
+      const problem = getProblemDetail(error);
+      const code = problem?.code;
       const emailError = getSignupEmailError(error);
+      const termsAgreementError = problem?.fieldErrors?.['agreements.terms'];
+      const privacyAgreementError = problem?.fieldErrors?.['agreements.privacy'];
+      const hasAgreementErrors = getHttpStatus(error) === 400
+        && Boolean(termsAgreementError || privacyAgreementError);
+      if (hasAgreementErrors) {
+        setErrors(previous => ({
+          ...previous,
+          terms: termsAgreementError ?? '',
+          privacy: privacyAgreementError ?? '',
+        }));
+        setAgreements(previous => ({
+          ...previous,
+          ...(termsAgreementError ? { terms: false } : {}),
+          ...(privacyAgreementError ? { privacy: false } : {}),
+        }));
+        setStep(1);
+      }
       if (code && ['TOKEN_INVALID', 'TOKEN_EXPIRED', 'TOKEN_ALREADY_USED', 'VERIFICATION_INVALID'].includes(code)) {
         clearSignupVerificationSnapshot();
         clearNicknameReservation();
@@ -625,7 +663,7 @@ const SignupClient = () => {
         setValues(previous => ({ ...previous, verificationCode: '' }));
         setStep(1);
         setMessage(errorMessage);
-      } else if (getHttpStatus(error) === 400 && getProblemDetail(error)?.fieldErrors?.emailVerificationToken) {
+      } else if (getHttpStatus(error) === 400 && problem?.fieldErrors?.emailVerificationToken) {
         clearNicknameReservation();
         clearSignupVerificationSnapshot();
         setEmailVerification(null);
@@ -640,16 +678,15 @@ const SignupClient = () => {
         setNicknameReservationError(NICKNAME_CONFLICT_MESSAGE);
         setStep(1);
       } else if (getHttpStatus(error) === undefined) {
-        setMessage('가입 결과를 확인하지 못했습니다. 자동으로 다시 제출하지 않았습니다. 로그인 화면에서 가입 여부를 확인해주세요.');
-      } else {
+        setMessage(SIGNUP_RESULT_UNKNOWN_MESSAGE);
+      } else if (!hasAgreementErrors) {
         setMessage(errorMessage);
       }
-      signupPending.current = false;
-      emailRequestPending.current = false;
     } finally {
       if (requestVersion === emailRequestVersion.current && !redirecting) {
+        signupPending.current = false;
+        emailRequestPending.current = false;
         setIsSubmitting(false);
-        if (!signupPending.current) emailRequestPending.current = false;
       }
     }
   };
@@ -674,7 +711,8 @@ const SignupClient = () => {
               handleChange={handleChange} 
               values={values} 
               handleSubmit={handleSubmit} 
-              isLoading={isLoading} 
+              isLoading={isLoading}
+              isSubmitting={isSubmitting}
               isEmailVerified={isEmailVerified}
               isVerificationSent={isVerificationSent}
               handleSendVerification={handleSendVerification}
@@ -704,6 +742,7 @@ const SignupClient = () => {
               values={values}
               handleSubmit={handleSubmit}
               isLoading={isLoading}
+              isSubmitting={isSubmitting}
               isEmailVerified={isEmailVerified}
               isVerificationSent={isVerificationSent}
               handleSendVerification={handleSendVerification}

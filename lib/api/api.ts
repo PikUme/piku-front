@@ -2,6 +2,7 @@
 import axios, { AxiosError, InternalAxiosRequestConfig } from 'axios';
 import { getServerURL } from '@/lib/utils/url';
 import { invalidateStaleDiaryIdentity } from '@/lib/auth/diaryAccountIdentity';
+import { safeAxiosError } from '@/lib/auth/safeAxiosError';
 import {
   getAccessToken,
   refreshAccessToken,
@@ -164,6 +165,10 @@ api.interceptors.response.use(
     return response;
   },
   async (error: AxiosError) => {
+    // 가입 오류에는 로그인 세션 처리를 적용하지 않고 요청 정보를 제거한다.
+    if (error.config?.url === '/auth/signup' && error.config.method?.toLowerCase() === 'post') {
+      return Promise.reject(safeAxiosError(error));
+    }
     const originalRequest = error.config as InternalAxiosRequestConfig & {
       _retry?: boolean;
     };
@@ -191,6 +196,7 @@ api.interceptors.response.use(
     // 401 에러이고, 재시도한 요청이 아닐 경우
     if (error.response?.status === 401 && originalRequest && !originalRequest._retry &&
       originalRequest.url !== '/auth/login' &&
+      originalRequest.url !== '/auth/signup' &&
       originalRequest.url !== '/auth/reissue') {
 
       originalRequest._retry = true;
