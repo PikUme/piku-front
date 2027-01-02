@@ -39,7 +39,9 @@ export type SseTabToWorkerMessage =
       clientId: string;
       sessionId: string;
       count: number;
+      expectedCount?: number;
     }
+  | { type: 'REFRESH_UNREAD_COUNT'; clientId: string; sessionId: string }
   | {
       type: 'DISCONNECT';
       clientId: string;
@@ -51,10 +53,12 @@ export type SseTabToWorkerMessage =
 
 export type SseWorkerToTabMessage =
   | { type: 'PORT_EXPIRED' }
+  | { type: 'PORT_REJECTED' }
   | { type: 'READY' }
   | {
       type: 'SET_UNREAD_COUNT';
       count: number;
+      snapshot?: boolean;
     }
   | {
       type: 'INCREMENT_UNREAD_COUNT';

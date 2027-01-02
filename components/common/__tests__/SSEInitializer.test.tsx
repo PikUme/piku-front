@@ -146,6 +146,16 @@ describe('SSEInitializer', async () => {
     }));
   });
 
+  it('거절된 워커 포트는 현재 세션 확인 후 직접 SSE 하나로 복구한다', async () => {
+    vi.stubGlobal('SharedWorker', MockSharedWorker);
+    render(<SSEInitializer />);
+    await act(async () => {});
+    await act(async () => { sharedWorkerPorts[0].receive({ type: 'PORT_REJECTED' }); });
+    expect(eventSources).toHaveLength(1);
+    expect(sharedWorkerPorts[0].close).toHaveBeenCalled();
+    expect(sharedWorkerPorts).toHaveLength(1);
+  });
+
   it('만료된 포트는 직접 연결로 전환하지 않고 새 워커 포트에 연결한다', async () => {
     vi.stubGlobal('SharedWorker', MockSharedWorker);
     render(<SSEInitializer />);

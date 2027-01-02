@@ -252,6 +252,21 @@ describe('공통 인증 원장', () => {
     expect(adapter).toHaveBeenCalledTimes(1);
   });
 
+  it('공유 원장 장애 뒤에도 관찰한 새 세션을 이전 사본으로 되돌리지 않는다', async () => {
+    const ledger = await import('../sessionLedger');
+    const a = newAuthSession('token-a', 'a'), b = newAuthSession('token-b', 'b');
+    writeAuthSession(a);
+    await ledger.verifyNotificationSession(a, 'a');
+    await ledger.commitAuthSession(b, a, true);
+    await ledger.assertNotificationSession(b, 'b');
+    writeAuthSession(a);
+    await expect(ledger.assertNotificationSession(a, 'a')).rejects.toThrow();
+    db.open.mockImplementationOnce(() => { throw new Error('denied'); });
+    await expect(ledger.verifyNotificationSession(a, 'a')).rejects.toThrow();
+    await expect(ledger.assertNotificationSession(a, 'a')).rejects.toThrow();
+    expect(ledger.hasSharedSessionLedger()).toBe(false);
+  });
+
   it('공유 저장소가 없는 첫 익명 탭은 다른 탭 로그인을 채택하지 않는다', async () => {
     vi.stubGlobal('indexedDB', { open() { throw new Error('denied'); } });
     const ledger = await import('../sessionLedger');

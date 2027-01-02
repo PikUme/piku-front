@@ -48,7 +48,7 @@ const postToActiveWorker = (message: SseTabToWorkerMessage) => {
   activePort?.postMessage(message);
 };
 
-export const publishUnreadCountToSseWorker = (count: number, sessionId: string) => {
+export const publishUnreadCountToSseWorker = (count: number, sessionId: string, expectedCount?: number) => {
   if (!activeClientId) {
     return;
   }
@@ -58,7 +58,13 @@ export const publishUnreadCountToSseWorker = (count: number, sessionId: string) 
     clientId: activeClientId,
     sessionId,
     count,
+    expectedCount,
   });
+};
+
+export const requestUnreadSnapshot = (sessionId: string) => {
+  if (activeClientId) postToActiveWorker({ type: 'REFRESH_UNREAD_COUNT', clientId: activeClientId, sessionId });
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('piku-notification-resync', { detail: sessionId }));
 };
 
 export const createSseSharedWorkerConnection = ({
@@ -89,9 +95,6 @@ export const createSseSharedWorkerConnection = ({
     const { port } = worker;
     const clientId = createClientId();
 
-    activePort = port;
-    activeClientId = clientId;
-
     let disposed = false;
     let ready = false;
     let heartbeat: ReturnType<typeof setInterval> | undefined;
@@ -118,8 +121,12 @@ export const createSseSharedWorkerConnection = ({
     port.onmessage = (event: MessageEvent<SseWorkerToTabMessage>) => {
       if (disposed) return;
       if (event.data.type === 'PORT_EXPIRED') { dispose(); onExpired?.(); return; }
+      if (event.data.type === 'PORT_REJECTED') { fail(); return; }
       if (event.data.type === 'READY') {
+        if (ready) return;
         ready = true; clearTimeout(timer);
+        activePort = port;
+        activeClientId = clientId;
         heartbeat = setInterval(() => port.postMessage({ type: 'PING', clientId }), 30000);
         return;
       }

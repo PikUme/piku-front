@@ -45,6 +45,8 @@ interface PortState {
   clientId: string | null;
   port: SseWorkerMessagePort;
   lease?: ReturnType<typeof setTimeout>;
+  pendingClientId?: string;
+  attempt?: number;
 }
 
 const getSseErrorStatus = (event: unknown): number | undefined => {
@@ -85,6 +87,7 @@ export const createSseSharedWorkerController = ({
   let transportErrorCount = 0;
   let isFirstMessage = true;
   let unreadCount: number | null = null;
+  let resyncPending = false;
   let isRefreshingToken = false;
   let refreshSequence = 0;
   let activeRefreshId: number | null = null;
@@ -174,7 +177,8 @@ export const createSseSharedWorkerController = ({
         const nextCount = parseInt(event.data, 10);
         if (Number.isSafeInteger(nextCount) && nextCount >= 0 && /^\d+$/.test(event.data)) {
           unreadCount = normalizeUnreadCount(nextCount);
-          broadcast({ type: 'SET_UNREAD_COUNT', count: unreadCount });
+          resyncPending = false;
+          broadcast({ type: 'SET_UNREAD_COUNT', count: unreadCount, snapshot: true });
           isFirstMessage = false;
         }
         return;
@@ -272,6 +276,14 @@ export const createSseSharedWorkerController = ({
     postToPort(nextRefreshPort, { type: 'REQUEST_TOKEN_REFRESH', requestId, ...(session ? { session } : {}) });
   };
 
+  const refreshUnreadSnapshot = () => {
+    if (resyncPending) return;
+    resyncPending = true;
+    closeEventSource();
+    clearReconnectTimeout();
+    connect();
+  };
+
   const applyUnreadCount = (count: number) => {
     unreadCount = normalizeUnreadCount(count);
     broadcast({ type: 'SET_UNREAD_COUNT', count: unreadCount });
@@ -296,6 +308,7 @@ export const createSseSharedWorkerController = ({
       session = undefined;
       serverUrl = null;
       unreadCount = null;
+      resyncPending = false;
       isRefreshingToken = false;
       refreshPort = null;
       transportErrorCount = 0;
@@ -313,19 +326,80 @@ export const createSseSharedWorkerController = ({
     }, 300000);
   };
 
+  const compatibleConnection = (incoming: AuthSession, server: string) => {
+    if (!session) return true;
+    return incoming.id === session.id && incoming.userId === session.userId && server === serverUrl &&
+      !isOlderSession(incoming) && (incoming.revision !== session.revision || incoming.token === session.token);
+  };
+
+  const rejectPort = (port: SseWorkerMessagePort, state: PortState) => {
+    if (ports.get(port) !== state || state.clientId !== null) return;
+    postToPort(port, { type: 'PORT_REJECTED' });
+    removePort(port);
+  };
+
+  const activatePort = (port: SseWorkerMessagePort, state: PortState, message: Extract<SseTabToWorkerMessage, { type: 'CONNECT' }>) => {
+    const incoming = message.session;
+    if (state.clientId !== null) return;
+    if (!incoming?.userId || !incoming.token || message.token !== incoming.token || incoming.loggingOut ||
+        incoming.uncertain || incoming.transitioning || incoming.failureId || !compatibleConnection(incoming, message.serverUrl)) {
+      rejectPort(port, state);
+      return;
+    }
+    const attempt = (state.attempt ?? 0) + 1;
+    state.attempt = attempt;
+    state.pendingClientId = message.clientId;
+    renewLease(port);
+    const finish = (valid: boolean) => {
+      if (ports.get(port) !== state || state.attempt !== attempt || state.pendingClientId !== message.clientId) return;
+      if (!valid || !compatibleConnection(incoming, message.serverUrl)) { rejectPort(port, state); return; }
+      // 원장 확인 전에는 기존 연결과 배지를 변경하지 않는다.
+      if (!sameCredential(session, incoming)) adoptSession(incoming);
+      session = incoming;
+      token = incoming.token;
+      serverUrl = message.serverUrl;
+      state.clientId = message.clientId;
+      state.pendingClientId = undefined;
+      try { connectNow(); } catch { postToPort(port, { type: 'PORT_REJECTED' }); removePort(port); return; }
+      postToPort(port, { type: 'READY' });
+      if (unreadCount !== null) postToPort(port, { type: 'SET_UNREAD_COUNT', count: unreadCount });
+    };
+    if (!isSessionCurrent) { finish(true); return; }
+    void isSessionCurrent(incoming).then(finish).catch(() => finish(false));
+  };
+
+  // 비동기 검사 이후에도 같은 포트와 연결 수명을 확인한다.
+  const withCurrentPort = (port: SseWorkerMessagePort, state: PortState, action: () => void) => {
+    const owner = session;
+    const clientId = state.clientId;
+    if (!owner || !clientId) return;
+    const finish = (valid: boolean) => {
+      if (valid && ports.get(port) === state && state.clientId === clientId && sameCredential(session, owner)) action();
+    };
+    if (!isSessionCurrent) { finish(true); return; }
+    void isSessionCurrent(owner).then(finish).catch(() => {});
+  };
+
+  const withIncomingPort = (port: SseWorkerMessagePort, state: PortState, incoming: AuthSession, action: () => void) => {
+    const owner = session;
+    const clientId = state.clientId;
+    const finish = (valid: boolean) => {
+      if (valid && ports.get(port) === state && state.clientId === clientId &&
+          sameCredential(session, owner) && compatibleConnection(incoming, serverUrl ?? '')) action();
+    };
+    if (!isSessionCurrent) { finish(true); return; }
+    void isSessionCurrent(incoming).then(finish).catch(() => {});
+  };
+
   const handleMessage = (
     port: SseWorkerMessagePort,
     message: SseTabToWorkerMessage,
   ) => {
     const state = ports.get(port);
     if (!state) return;
-    // 최초 연결의 로그인 세션과 서버만 이 워커가 소유한다.
-    if (message.type === 'CONNECT') {
-      if (!message.session?.userId || message.token !== message.session.token || message.session.loggingOut || message.session.uncertain ||
-          (session && (message.session.id !== session.id || message.session.userId !== session.userId ||
-            (message.session.revision === session.revision && message.session.token !== session.token) ||
-            message.serverUrl !== serverUrl))) return;
-    } else if (state.clientId !== message.clientId) return;
+    if (message.type === 'CONNECT') { activatePort(port, state, message); return; }
+    if (message.type === 'DISCONNECT' && state.pendingClientId === message.clientId) { removePort(port); return; }
+    if (state.clientId !== message.clientId) return;
     if ('session' in message && message.session && session &&
         (message.session.id !== session.id || message.session.userId !== session.userId)) return;
 
@@ -333,44 +407,26 @@ export const createSseSharedWorkerController = ({
       case 'PING':
         renewLease(port);
         break;
-      case 'CONNECT':
-        renewLease(port);
-        if (state) {
-          state.clientId = message.clientId;
-        }
-        if (!isOlderSession(message.session)) {
-          adoptSession(message.session);
-          token = message.session?.loggingOut ? null : message.token;
-          session = message.session;
-          serverUrl = message.serverUrl;
-        }
-        postToPort(port, { type: 'READY' });
-        if (unreadCount !== null) {
-          postToPort(port, { type: 'SET_UNREAD_COUNT', count: unreadCount });
-        }
-        connect();
+      case 'VISIBILITY_VISIBLE': {
+        const incoming = message.session;
+        if (!incoming || !message.token || message.token !== incoming.token || incoming.loggingOut ||
+            incoming.uncertain || incoming.transitioning || incoming.failureId || !session ||
+            !compatibleConnection(incoming, serverUrl ?? '')) break;
+        withIncomingPort(port, state, incoming, () => {
+          if (!sameCredential(session, incoming)) adoptSession(incoming);
+          session = incoming;
+          token = incoming.token;
+          if (unreadCount !== null) postToPort(port, { type: 'SET_UNREAD_COUNT', count: unreadCount });
+          if (!eventSource) connectNow();
+        });
         break;
-      case 'VISIBILITY_VISIBLE':
-        if (!message.session || message.session.id !== session?.id) break;
-        if (message.session?.loggingOut && !isOlderSession(message.session)) {
-          adoptSession(message.session);
-          session = message.session;
-          token = null;
-        } else if (message.token && message.token === message.session.token && !message.session.uncertain && !isOlderSession(message.session)) {
-          adoptSession(message.session);
-          token = message.token;
-          session = message.session ?? session;
-        }
-        if (unreadCount !== null) {
-          postToPort(port, { type: 'SET_UNREAD_COUNT', count: unreadCount });
-        }
-        connect();
-        break;
-      case 'SESSION_CHANGED':
-        if (message.session.id !== session?.id || isOlderSession(message.session)) break;
-        adoptSession(message.session);
-        session = message.session;
-        if (message.session.loggingOut || message.session.transitioning || message.session.uncertain) {
+      }
+      case 'SESSION_CHANGED': {
+        const incoming = message.session;
+        if (incoming.id !== session?.id || isOlderSession(incoming)) break;
+        if (incoming.loggingOut || incoming.transitioning || incoming.uncertain || incoming.failureId) {
+          adoptSession(incoming);
+          session = incoming;
           token = null;
           unreadCount = null;
           clearReconnectTimeout();
@@ -381,25 +437,36 @@ export const createSseSharedWorkerController = ({
           broadcast({ type: 'SET_UNREAD_COUNT', count: 0 });
           break;
         }
-        token = message.session.token;
-        connect();
+        if (!incoming.token || !compatibleConnection(incoming, serverUrl ?? '')) break;
+        withIncomingPort(port, state, incoming, () => {
+          if (!sameCredential(session, incoming)) adoptSession(incoming);
+          session = incoming;
+          token = incoming.token;
+          if (!eventSource) connectNow();
+        });
         break;
-      case 'TOKEN_REFRESHED':
+      }
+      case 'TOKEN_REFRESHED': {
         if (refreshPort !== port || message.requestId !== activeRefreshId) break;
-        if (!message.session || message.token !== message.session.token || message.session.uncertain ||
-            message.session.loggingOut || isOlderSession(message.session)) break;
-        if (message.session && session && message.session.id === session.id &&
-            message.session.revision === session.revision) break;
-        adoptSession(message.session);
-        token = message.session?.loggingOut ? null : message.token;
-        session = message.session ?? session;
-        isRefreshingToken = false;
-        refreshPort = null;
-        clearRefreshTimeout();
-        clearReconnectTimeout();
-        closeEventSource();
-        connect();
+        const incoming = message.session;
+        if (!incoming || message.token !== incoming.token || incoming.uncertain || incoming.loggingOut ||
+            incoming.transitioning || incoming.failureId || isOlderSession(incoming) ||
+            !compatibleConnection(incoming, serverUrl ?? '')) break;
+        if (session && incoming.revision === session.revision) break;
+        withIncomingPort(port, state, incoming, () => {
+          if (refreshPort !== port || message.requestId !== activeRefreshId) return;
+          adoptSession(incoming);
+          token = incoming.token;
+          session = incoming;
+          isRefreshingToken = false;
+          refreshPort = null;
+          clearRefreshTimeout();
+          clearReconnectTimeout();
+          closeEventSource();
+          connectNow();
+        });
         break;
+      }
       case 'TOKEN_REFRESH_FAILED':
         if (refreshPort !== port || message.requestId !== activeRefreshId) break;
         if (isOlderSession(message.session)) break;
@@ -419,7 +486,14 @@ export const createSseSharedWorkerController = ({
       case 'UNREAD_COUNT_CHANGED':
         if (!session || session.loggingOut || message.sessionId !== session.id ||
             state?.clientId !== message.clientId) break;
-        applyUnreadCount(message.count);
+        withCurrentPort(port, state, () => {
+          if (message.expectedCount !== undefined && unreadCount !== message.expectedCount && unreadCount !== message.count) {
+            refreshUnreadSnapshot();
+          } else if (unreadCount !== message.count) applyUnreadCount(message.count);
+        });
+        break;
+      case 'REFRESH_UNREAD_COUNT':
+        if (message.sessionId === session?.id) withCurrentPort(port, state, refreshUnreadSnapshot);
         break;
       case 'DISCONNECT':
         removePort(port);

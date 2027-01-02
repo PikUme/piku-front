@@ -1,12 +1,19 @@
 // 알림 변경 신호에는 자격을 넣지 않는다. 수신 탭은 원장을 다시 확인한다.
 export const NOTIFICATION_CHANGE_KEY = 'piku-notification-change-v1';
 
-export const publishNotificationChange = (sessionId: string) => {
+export interface NotificationCountChange { count?: number; expectedCount?: number; resync?: boolean }
+
+export const publishNotificationChange = (sessionId: string, change: NotificationCountChange = {}) => {
   try {
     localStorage.setItem(NOTIFICATION_CHANGE_KEY, JSON.stringify({
-      sessionId, nonce: globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`,
+      sessionId, ...change, nonce: globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`,
     }));
   } catch { /* 저장소를 사용할 수 없으면 이 탭의 조회만 갱신한다. */ }
+};
+
+export const readNotificationChange = (value: string | null): (NotificationCountChange & { sessionId?: string }) | null => {
+  if (!value) return null;
+  try { return JSON.parse(value); } catch { return null; }
 };
 
 export const isNotificationChange = (value: string | null, sessionId: string | null) => {

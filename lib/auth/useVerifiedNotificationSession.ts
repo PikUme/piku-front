@@ -13,7 +13,8 @@ export const useVerifiedNotificationSession = (userId?: string, enabled = true) 
     const update = () => setEpoch(n => n + 1);
     const suspend = () => { setVerified(null); setSuspended(true); };
     const resume = () => { setVerified(null); setSuspended(false); update(); };
-    const visibility = () => document.visibilityState === 'visible' ? resume() : suspend();
+    // 일반 탭 전환은 연결을 유지한다. 복귀할 때만 화면 표시를 다시 확인한다.
+    const visibility = () => { if (document.visibilityState === 'visible') resume(); };
     window.addEventListener('piku-auth-session', update);
     window.addEventListener('storage', update);
     window.addEventListener('pagehide', suspend);

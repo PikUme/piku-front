@@ -34,8 +34,8 @@ const transact = async (expected?: AuthSession, next?: AuthSession): Promise<Aut
   try { db = await open(); }
   catch {
     sharedUnavailable = true;
-    tabRecord = initialTabRecord;
-    tabVerified = false;
+    // 공유 원장 사용 중 관찰한 최신 세대와 종료 표시를 유지한다.
+    tabRecord ??= initialTabRecord;
     return transact(expected, next);
   }
   return new Promise((resolve, reject) => {
@@ -57,8 +57,19 @@ const transact = async (expected?: AuthSession, next?: AuthSession): Promise<Aut
         result = next;
       }
     };
-    tx.oncomplete = () => { db.close(); resolve(result); };
-    tx.onabort = tx.onerror = () => { db.close(); reject(failure ?? tx.error ?? new Error('인증 저장에 실패했습니다.')); };
+    const remember = () => {
+      if (result) {
+        if (!tabRecord || !equal(tabRecord, result) || !!tabRecord.loggingOut !== !!result.loggingOut) tabVerified = false;
+        tabRecord = result;
+      }
+    };
+    tx.oncomplete = () => { remember(); db.close(); resolve(result); };
+    tx.onabort = tx.onerror = () => {
+      // 비교 실패에서 확인한 원장도 이후 저장소 장애의 기준으로 사용한다.
+      if (failure) remember();
+      db.close();
+      reject(failure ?? tx.error ?? new Error('인증 저장에 실패했습니다.'));
+    };
   });
 };
 
@@ -68,12 +79,11 @@ export const hasSharedSessionLedger = () => !sharedUnavailable;
 export const commitAuthSession = async (next: AuthSession, expected: AuthSession, verified = false) => {
   const previous = tabRecord;
   await transact(expected, next);
-  if (sharedUnavailable) {
-    tabVerified = verified || Boolean(tabVerified && previous && previous.id === next.id &&
-      previous.revision === next.revision && previous.token === next.token);
-  }
+  tabVerified = verified || Boolean(tabVerified && previous && previous.id === next.id &&
+    previous.revision === next.revision && previous.token === next.token);
   try { writeAuthSession(next); }
   catch (error) {
+    tabVerified = false;
     const invalid = { id: 'invalid', revision: 0, token: null };
     try { await transact(next, invalid); } catch { /* 원장 확인 실패 시에도 자격을 사용하지 않는다. */ }
     throw error;

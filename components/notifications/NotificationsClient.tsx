@@ -26,7 +26,7 @@ import useAuthStore from '../store/authStore';
 import AnonymousProfileIcon from '@/components/common/AnonymousProfileIcon';
 import { getAuthSession, isLoginAttemptPending, sameSession, type AuthSession } from '@/lib/auth/sessionCoordinator';
 import { publishNotificationChange, NOTIFICATION_CHANGE_KEY, isNotificationChange } from '@/lib/notifications/sessionChanges';
-import { publishUnreadCountToSseWorker } from '@/lib/sse/sseSharedWorkerClient';
+import { publishUnreadCountToSseWorker, requestUnreadSnapshot } from '@/lib/sse/sseSharedWorkerClient';
 
 const RESOURCE_NOT_FOUND =
   'https://api.pikume.com/problems/common/resource-not-found';
@@ -129,8 +129,24 @@ const SessionNotifications = ({ credentialVerified }: { credentialVerified: bool
 
   const notifications = data?.pages.flatMap((page) => page.content) || [];
 
-  const publishCurrentUnreadCount = (session: AuthSession) => {
-    publishUnreadCountToSseWorker(useNotificationStore.getState().unreadCount, session.id);
+  const captureCount = () => {
+    const state = useNotificationStore.getState();
+    return { version: state.snapshotVersion ?? 0, count: state.unreadCount };
+  };
+  type CountSnapshot = ReturnType<typeof captureCount>;
+  const applyCountChange = (session: AuthSession, initial: CountSnapshot, all = false) => {
+    const current = captureCount();
+    // 재연결의 서버 초기값이 변경 응답보다 먼저 도착하면 다시 감소시키지 않는다.
+    if (current.version !== initial.version || (all && current.count !== initial.count)) {
+      requestUnreadSnapshot(session.id);
+      publishNotificationChange(session.id, { resync: true });
+      return;
+    }
+    if (all) setUnreadCount(0);
+    else decrementUnreadCount();
+    const count = useNotificationStore.getState().unreadCount;
+    publishUnreadCountToSseWorker(count, session.id, current.count);
+    publishNotificationChange(session.id, { count, expectedCount: current.count });
   };
 
   const isCurrentSession = (session: AuthSession) => {
@@ -144,52 +160,44 @@ const SessionNotifications = ({ credentialVerified }: { credentialVerified: bool
     try { await assertNotificationSession(getAuthSession(), user.id); return isCurrentSession(session); }
     catch { return false; }
   };
-  const updateUnreadAfterChange = (session: AuthSession) => {
-    decrementUnreadCount();
-    publishCurrentUnreadCount(session);
-  };
-  const requireCurrentSession = (session: AuthSession) => {
+   const requireCurrentSession = (session: AuthSession) => {
     if (!isCurrentSession(session)) throw new Error('인증 세션이 변경되었습니다.');
   };
 
   const readMutation = useMutation({
-    mutationFn: async ({ id, session }: { id: number; session: AuthSession }) => {
+    mutationFn: async ({ id, session }: { id: number; session: AuthSession; count: CountSnapshot }) => {
       requireCurrentSession(session);
       await markNotificationAsRead(id);
     },
-    onSuccess: async (_result, { session }) => {
+    onSuccess: async (_result, { session, count }) => {
       if (!await verifyCurrent(session)) return;
       queryClient.invalidateQueries({ queryKey: ['notifications', user?.id, sessionKey] });
-      updateUnreadAfterChange(session);
-      publishNotificationChange(session.id);
+      applyCountChange(session, count);
     },
   });
 
   const readAllMutation = useMutation({
-    mutationFn: async (session: AuthSession) => {
+    mutationFn: async ({ session }: { session: AuthSession; count: CountSnapshot }) => {
       requireCurrentSession(session);
       await markAllNotificationsAsRead();
-      return session;
     },
-    onSuccess: async session => {
+    onSuccess: async (_result, { session, count }) => {
       if (!await verifyCurrent(session)) return;
       queryClient.invalidateQueries({ queryKey: ['notifications', user?.id, sessionKey] });
-      setUnreadCount(0);
-      publishUnreadCountToSseWorker(0, session.id);
-      publishNotificationChange(session.id);
+      applyCountChange(session, count, true);
     },
   });
 
   const deleteMutation = useMutation({
-    mutationFn: async ({ id, session }: { id: number; session: AuthSession; unread: boolean }) => {
+    mutationFn: async ({ id, session }: { id: number; session: AuthSession; unread: boolean; count: CountSnapshot }) => {
       requireCurrentSession(session);
       await deleteNotification(id);
     },
-    onSuccess: async (_result, { session, unread }) => {
+    onSuccess: async (_result, { session, unread, count }) => {
       if (!await verifyCurrent(session)) return;
       queryClient.invalidateQueries({ queryKey: ['notifications', user?.id, sessionKey] });
-      if (unread) updateUnreadAfterChange(session);
-      publishNotificationChange(session.id);
+      if (unread) applyCountChange(session, count);
+      else publishNotificationChange(session.id);
     },
   });
 
@@ -212,7 +220,7 @@ const SessionNotifications = ({ credentialVerified }: { credentialVerified: bool
     if (!isCurrent()) return;
     if (!notification.isRead) {
       try {
-        await readMutation.mutateAsync({ id: notification.id, session });
+        await readMutation.mutateAsync({ id: notification.id, session, count: captureCount() });
         if (!isCurrent()) return;
       } catch (error) {
         if (!isCurrent() || !await verifyCurrent(session)) return;
@@ -286,7 +294,7 @@ const SessionNotifications = ({ credentialVerified }: { credentialVerified: bool
     e.stopPropagation();
     const session = getAuthSession();
     const isCurrent = () => mountedRef.current && isCurrentSession(session);
-    deleteMutation.mutate({ id: notification.id, session, unread: !notification.isRead }, {
+    deleteMutation.mutate({ id: notification.id, session, unread: !notification.isRead, count: captureCount() }, {
       onError: async (error) => {
         if (!isCurrent() || !await verifyCurrent(session)) return;
         if (hasProblemType(error, RESOURCE_NOT_FOUND)) {
@@ -300,7 +308,7 @@ const SessionNotifications = ({ credentialVerified }: { credentialVerified: bool
   };
 
   const handleMarkAllAsRead = () => {
-    readAllMutation.mutate(getAuthSession());
+    readAllMutation.mutate({ session: getAuthSession(), count: captureCount() });
   };
 
   // Intersection Observer를 사용한 무한스크롤

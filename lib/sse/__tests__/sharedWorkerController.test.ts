@@ -46,8 +46,8 @@ describe('세션별 SSE 워커', () => {
     connect(controller, other, 'other', b);
     connect(controller, otherServer, 'server', a, '/other');
     expect(sources).toHaveLength(1);
-    expect(other.postMessage).not.toHaveBeenCalled();
-    expect(otherServer.postMessage).not.toHaveBeenCalled();
+    expect(other.postMessage).toHaveBeenCalledWith({ type: 'PORT_REJECTED' });
+    expect(otherServer.postMessage).toHaveBeenCalledWith({ type: 'PORT_REJECTED' });
     other.send({ type: 'VISIBILITY_VISIBLE', clientId: 'other', token: b.token, session: b });
     other.send({ type: 'UNREAD_COUNT_CHANGED', clientId: 'other', sessionId: b.id, count: 13 });
     sources[0].onmessage?.({ data: 'new' });
@@ -56,7 +56,7 @@ describe('세션별 SSE 워커', () => {
     const bController = setup(), bPort = new Port();
     connect(bController, bPort, 'b', b);
     sources[1].onmessage?.({ data: '13' });
-    expect(bPort.postMessage).toHaveBeenLastCalledWith({ type: 'SET_UNREAD_COUNT', count: 13 });
+    expect(bPort.postMessage).toHaveBeenLastCalledWith({ type: 'SET_UNREAD_COUNT', count: 13, snapshot: true });
     expect(first.postMessage).toHaveBeenLastCalledWith({ type: 'SET_UNREAD_COUNT', count: 8 });
   });
   it('첫 유효한 숫자 전에 증가를 만들지 않고 0도 초기값으로 전파한다', () => {
@@ -66,14 +66,14 @@ describe('세션별 SSE 워커', () => {
     sources[0].onmessage?.({ data: 'invalid' });
     expect(port.postMessage).not.toHaveBeenCalled();
     sources[0].onmessage?.({ data: '0' });
-    expect(port.postMessage).toHaveBeenLastCalledWith({ type: 'SET_UNREAD_COUNT', count: 0 });
+    expect(port.postMessage).toHaveBeenLastCalledWith({ type: 'SET_UNREAD_COUNT', count: 0, snapshot: true });
   });
   it('읽음 변경은 같은 세션의 포트에만 반영하고 마지막 포트 해제 시 연결을 닫는다', () => {
     const controller = setup(), first = new Port(), second = new Port();
     connect(controller, first, 'first', a); connect(controller, second, 'second', a);
     sources[0].onmessage?.({ data: '7' });
     first.send({ type: 'UNREAD_COUNT_CHANGED', clientId: 'first', sessionId: b.id, count: 13 });
-    expect(second.postMessage).toHaveBeenLastCalledWith({ type: 'SET_UNREAD_COUNT', count: 7 });
+    expect(second.postMessage).toHaveBeenLastCalledWith({ type: 'SET_UNREAD_COUNT', count: 7, snapshot: true });
     first.send({ type: 'UNREAD_COUNT_CHANGED', clientId: 'first', sessionId: a.id, count: 2 });
     expect(second.postMessage).toHaveBeenLastCalledWith({ type: 'SET_UNREAD_COUNT', count: 2 });
     first.send({ type: 'DISCONNECT', clientId: 'first' });
@@ -191,4 +191,96 @@ it('동일 자격의 새 객체가 연결 중 들어와도 지연된 첫 배지�
   expect(first.postMessage.mock.calls.filter(([m]) => m.type === 'SET_UNREAD_COUNT').map(([m]) => m.type === 'SET_UNREAD_COUNT' ? m.count : -1)).toEqual([7, 8]);
   first.send({ type: 'DISCONNECT', clientId: 'first' });
   second.send({ type: 'DISCONNECT', clientId: 'second' });
+});
+
+it('원장이 거절한 새 포트는 준비·배지·변경을 받지 못하고 기존 연결은 유지한다', async () => {
+  const source = new Source();
+  const create = vi.fn(() => source);
+  const guard = vi.fn(async () => true);
+  const controller = createSseSharedWorkerController({ createEventSource: create, isSessionCurrent: guard });
+  const first = new Port(), rejected = new Port();
+  controller.connectPort(first);
+  first.send({ type: 'CONNECT', clientId: 'first', session: a, token: a.token!, serverUrl: '/api' });
+  await vi.waitFor(() => expect(first.postMessage).toHaveBeenCalledWith({ type: 'READY' }));
+  source.onmessage?.({ data: '7' });
+  await vi.waitFor(() => expect(first.postMessage).toHaveBeenCalledWith({ type: 'SET_UNREAD_COUNT', count: 7, snapshot: true }));
+  guard.mockResolvedValueOnce(false);
+  controller.connectPort(rejected);
+  rejected.send({ type: 'CONNECT', clientId: 'bad', session: { ...a }, token: a.token!, serverUrl: '/api' });
+  await vi.waitFor(() => expect(rejected.postMessage).toHaveBeenCalledWith({ type: 'PORT_REJECTED' }));
+  rejected.send({ type: 'UNREAD_COUNT_CHANGED', clientId: 'bad', sessionId: a.id, count: 4 });
+  rejected.send({ type: 'PING', clientId: 'bad' });
+  expect(rejected.postMessage).toHaveBeenCalledTimes(1);
+  expect(first.postMessage).not.toHaveBeenCalledWith({ type: 'SET_UNREAD_COUNT', count: 4 });
+  expect(source.close).not.toHaveBeenCalled();
+  expect(create).toHaveBeenCalledTimes(1);
+  first.send({ type: 'DISCONNECT', clientId: 'first' });
+});
+
+it('동시 연결은 원장 확인과 포트 수명 이후 한 SSE만 열고 취소된 연결은 활성화하지 않는다', async () => {
+  let release!: (valid: boolean) => void;
+  const guard = vi.fn(async () => true).mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+  const source = new Source(), create = vi.fn(() => source);
+  const controller = createSseSharedWorkerController({ createEventSource: create, isSessionCurrent: guard });
+  const first = new Port(), second = new Port(), third = new Port();
+  controller.connectPort(first);
+  first.send({ type: 'CONNECT', clientId: 'first', session: { ...a }, token: a.token!, serverUrl: '/api' });
+  expect(first.postMessage).not.toHaveBeenCalled();
+  expect(create).not.toHaveBeenCalled();
+  controller.connectPort(second);
+  second.send({ type: 'CONNECT', clientId: 'second', session: { ...a }, token: a.token!, serverUrl: '/api' });
+  await vi.waitFor(() => expect(second.postMessage).toHaveBeenCalledWith({ type: 'READY' }));
+  first.send({ type: 'DISCONNECT', clientId: 'first' });
+  release(true);
+  await Promise.resolve();
+  expect(first.postMessage).not.toHaveBeenCalled();
+  controller.connectPort(third);
+  third.send({ type: 'CONNECT', clientId: 'third', session: { ...a }, token: a.token!, serverUrl: '/api' });
+  await vi.waitFor(() => expect(third.postMessage).toHaveBeenCalledWith({ type: 'READY' }));
+  expect(create).toHaveBeenCalledTimes(1);
+  second.send({ type: 'DISCONNECT', clientId: 'second' });
+  third.send({ type: 'DISCONNECT', clientId: 'third' });
+});
+
+it('거절된 새 자격의 복귀와 읽음 변경은 기존 SSE와 배지를 건드리지 않는다', async () => {
+  const source = new Source(), create = vi.fn(() => source);
+  const guard = vi.fn(async (session: AuthSession) => session.revision === 0);
+  const controller = createSseSharedWorkerController({ createEventSource: create, isSessionCurrent: guard });
+  const port = new Port();
+  controller.connectPort(port);
+  port.send({ type: 'CONNECT', clientId: 'tab', session: a, token: a.token!, serverUrl: '/api' });
+  await vi.waitFor(() => expect(port.postMessage).toHaveBeenCalledWith({ type: 'READY' }));
+  source.onmessage?.({ data: '7' });
+  await vi.waitFor(() => expect(port.postMessage).toHaveBeenCalledWith({ type: 'SET_UNREAD_COUNT', count: 7, snapshot: true }));
+  port.postMessage.mockClear();
+  const invalid = { ...a, revision: 1, token: 'new' };
+  port.send({ type: 'VISIBILITY_VISIBLE', clientId: 'tab', session: invalid, token: 'new' });
+  await Promise.resolve();
+  expect(port.postMessage).not.toHaveBeenCalled();
+  expect(source.close).not.toHaveBeenCalled();
+  guard.mockResolvedValue(false);
+  port.send({ type: 'UNREAD_COUNT_CHANGED', clientId: 'tab', sessionId: a.id, count: 4 });
+  await Promise.resolve();
+  expect(port.postMessage).not.toHaveBeenCalled();
+  expect(create).toHaveBeenCalledTimes(1);
+  port.send({ type: 'DISCONNECT', clientId: 'tab' });
+});
+
+it('늦은 읽음 결과의 스냅샷 재요청은 한 번만 재연결하고 서버 초기값을 전달한다', () => {
+  const sources: Source[] = [];
+  const controller = createSseSharedWorkerController({ createEventSource: () => {
+    const source = new Source(); sources.push(source); return source;
+  } });
+  const port = new Port();
+  controller.connectPort(port);
+  port.send({ type: 'CONNECT', clientId: 'tab', session: a, token: a.token!, serverUrl: '/api' });
+  sources[0].onmessage?.({ data: '7' });
+  port.send({ type: 'REFRESH_UNREAD_COUNT', clientId: 'tab', sessionId: a.id });
+  port.send({ type: 'REFRESH_UNREAD_COUNT', clientId: 'tab', sessionId: a.id });
+  expect(sources).toHaveLength(2);
+  sources[1].onmessage?.({ data: '6' });
+  expect(port.postMessage).toHaveBeenLastCalledWith({ type: 'SET_UNREAD_COUNT', count: 6, snapshot: true });
+  port.send({ type: 'UNREAD_COUNT_CHANGED', clientId: 'tab', sessionId: a.id, count: 5, expectedCount: 7 });
+  expect(sources).toHaveLength(3);
+  port.send({ type: 'DISCONNECT', clientId: 'tab' });
 });

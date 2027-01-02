@@ -14,7 +14,8 @@ import {
   getAccessToken,
   refreshAccessToken,
 } from '@/lib/auth/tokenManager';
-import { createSseSharedWorkerConnection } from '@/lib/sse/sseSharedWorkerClient';
+import { NOTIFICATION_CHANGE_KEY, readNotificationChange } from '@/lib/notifications/sessionChanges';
+import { createSseSharedWorkerConnection, publishUnreadCountToSseWorker, requestUnreadSnapshot } from '@/lib/sse/sseSharedWorkerClient';
 import type { SseWorkerToTabMessage } from '@/lib/sse/sharedWorkerProtocol';
 
 const INITIAL_RECONNECT_DELAY = 3000;
@@ -39,7 +40,7 @@ const SSEInitializer = () => {
 
   const { isLoggedIn, user } = useAuthStore();
   const { identityVerified, credentialVerified } = useVerifiedNotificationSession(user?.id, isLoggedIn);
-  const { setUnreadCount, incrementUnreadCount } = useNotificationStore();
+  const { setUnreadCount, setUnreadSnapshot, setNotificationVisible, incrementUnreadCount } = useNotificationStore();
   const eventSourceRef = useRef<EventSourcePolyfill | null>(null);
   const reconnectTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const reconnectDelayRef = useRef(INITIAL_RECONNECT_DELAY);
@@ -48,8 +49,28 @@ const SSEInitializer = () => {
   const [forceDirect, setForceDirect] = useState(false);
 
   useEffect(() => {
-    if (!identityVerified) setUnreadCount(0);
-  }, [identityVerified, setUnreadCount]);
+    setNotificationVisible(identityVerified);
+  }, [identityVerified, setNotificationVisible]);
+
+  useEffect(() => {
+    const syncChange = (event: StorageEvent) => {
+      if (event.key !== NOTIFICATION_CHANGE_KEY) return;
+      const change = readNotificationChange(event.newValue);
+      const current = getAuthSession();
+      if (!change || change.sessionId !== current.id || !current.userId || current.userId !== user?.id) return;
+      void assertNotificationSession(current, current.userId).then(() => {
+        if (!sameSession(current, getAuthSession())) return;
+        if (change.resync) { requestUnreadSnapshot(current.id); return; }
+        if (typeof change.count !== 'number') return;
+        const count = useNotificationStore.getState().unreadCount;
+        if (count !== change.expectedCount && count !== change.count) { requestUnreadSnapshot(current.id); return; }
+        setUnreadCount(change.count);
+        publishUnreadCountToSseWorker(change.count, current.id, change.expectedCount);
+      }).catch(() => {});
+    };
+    window.addEventListener('storage', syncChange);
+    return () => window.removeEventListener('storage', syncChange);
+  }, [user?.id, setUnreadCount]);
 
   useEffect(() => {
     const stamp = () => {
@@ -129,7 +150,8 @@ const SSEInitializer = () => {
         case 'READY':
           break;
         case 'SET_UNREAD_COUNT':
-          setUnreadCount(message.count);
+          if (message.snapshot) setUnreadSnapshot(message.count);
+          else setUnreadCount(message.count);
           break;
         case 'INCREMENT_UNREAD_COUNT':
           incrementUnreadCount();
@@ -237,7 +259,7 @@ const SSEInitializer = () => {
         if (isFirstMessage) {
           const count = parseInt(event.data, 10);
           if (Number.isSafeInteger(count) && count >= 0 && /^\d+$/.test(event.data)) {
-            setUnreadCount(count);
+            setUnreadSnapshot(count);
             isFirstMessage = false;
           }
         } else {
@@ -286,6 +308,15 @@ const SSEInitializer = () => {
       };
     };
 
+    const resync = (event: Event) => {
+      if ((event as CustomEvent<string>).detail !== owner.id || !owns()) return;
+      clearReconnectTimeout();
+      eventSourceRef.current?.close();
+      eventSourceRef.current = null;
+      const current = getAuthSession();
+      if (current.token) void connect(current.token, current);
+    };
+    window.addEventListener('piku-notification-resync', resync);
     // 초기 연결
     connect(token);
 
@@ -326,12 +357,13 @@ const SSEInitializer = () => {
         eventSourceRef.current.close();
         eventSourceRef.current = null;
       }
+      window.removeEventListener('piku-notification-resync', resync);
       window.removeEventListener('pagehide', handlePageHide);
       window.removeEventListener('piku-auth-session', handleSessionChange);
       window.removeEventListener('storage', handleSessionChange);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [isLoggedIn, user?.id, credentialVerified, epoch, forceDirect, setUnreadCount, incrementUnreadCount]);
+  }, [isLoggedIn, user?.id, credentialVerified, epoch, forceDirect, setUnreadCount, setUnreadSnapshot, incrementUnreadCount]);
 
   return null;
 };

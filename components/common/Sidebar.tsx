@@ -31,7 +31,7 @@ const Sidebar = () => {
   const menuRef = useRef<HTMLDivElement>(null);
   const hasInquiryHistoryEntryRef = useRef(false);
   const router = useRouter();
-  const { unreadCount } = useNotificationStore();
+  const { unreadCount, notificationVisible } = useNotificationStore();
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
@@ -159,7 +159,7 @@ const Sidebar = () => {
           >
             <Bell className="w-6 h-6 mr-4" />
             <span className="inline mr-4">알림</span>
-            {unreadCount > 0 && (
+            {notificationVisible !== false && unreadCount > 0 && (
               <span className="flex h-5 min-w-[1.25rem] items-center justify-center rounded-full bg-red-500 px-1 text-xs text-white">
                 {unreadCount > 99 ? '99+' : unreadCount}
               </span>
