@@ -303,7 +303,6 @@ const SignupClient = () => {
     if (input === 'mobilePassword') {
       setMessage('');
       setValues(previous => ({ ...previous, password: value }));
-      setErrors(previous => ({ ...previous, password: validateMobilePassword(value) }));
       return;
     }
     setMessage('');
@@ -333,25 +332,7 @@ const SignupClient = () => {
       }
     }
 
-    if (input === 'password') {
-      const passwordError = validateMobilePassword(value);
-      setErrors(prev => ({ ...prev, password: passwordError }));
-      
-      // 비밀번호 확인과 일치하는지 체크 (비밀번호 확인이 이미 입력된 경우)
-      if (values.passwordConfirm && value !== values.passwordConfirm) {
-        setErrors(prev => ({ ...prev, passwordConfirm: '비밀번호가 일치하지 않습니다.' }));
-      } else if (values.passwordConfirm && value === values.passwordConfirm) {
-        setErrors(prev => ({ ...prev, passwordConfirm: '' }));
-      }
-    }
 
-    if (input === 'passwordConfirm') {
-      if (value !== values.password) {
-        setErrors(prev => ({ ...prev, passwordConfirm: '비밀번호가 일치하지 않습니다.' }));
-      } else {
-        setErrors(prev => ({ ...prev, passwordConfirm: '' }));
-      }
-    }
   };
   
   const handleAgreeAllChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -843,23 +824,19 @@ const SignupClient = () => {
               onClearMessage={() => setMessage('')}
               handleChange={handleChange}
               values={values}
-              handleSubmit={() => handleSubmit(true)}
               isLoading={isLoading}
               isEmailVerified={isEmailVerified}
               isVerificationSent={isVerificationSent}
               handleSendVerification={handleSendVerification}
-              handleVerifyCode={() => handleVerifyCode()}
               verificationMessage={verificationMessage}
               agreements={agreements}
               handleAgreementChange={handleAgreementChange}
               handleAgreeAllChange={handleAgreeAllChange}
               errors={errors}
-              emailDomains={emailDomains}
               isSendingVerification={isSendingVerification}
               isVerifyingCode={isVerifyingCode}
               resendSeconds={resendSeconds}
               codeSeconds={codeSeconds}
-              canReserveNickname={isEmailVerified}
               handleReserveNickname={handleReserveNickname}
               isReservingNickname={isReservingNickname}
               isNicknameReserved={isNicknameReserved}

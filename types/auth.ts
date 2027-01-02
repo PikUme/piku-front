@@ -15,9 +15,6 @@ export interface AuthValues {
 }
 
 export interface AuthFormProps {
-  step?: number;
-  nextStep?: () => void;
-  prevStep?: () => void;
   handleChange: (input: string) => (e: { target: { value: string } }) => void;
   values: AuthValues;
   handleSubmit?: () => void;

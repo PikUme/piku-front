@@ -31,7 +31,7 @@ const inputClass = 'w-full min-w-0 h-[52px] border-0 border-b border-gray-700 da
 const primaryClass = 'w-full min-h-[52px] rounded-xl bg-black text-white dark:bg-white dark:text-black text-base font-semibold disabled:bg-gray-100 disabled:text-gray-500 dark:disabled:bg-gray-800 dark:disabled:text-gray-400 disabled:cursor-not-allowed';
 const secondaryClass = 'min-h-11 text-sm font-medium underline underline-offset-4 text-gray-700 dark:text-gray-300 disabled:opacity-50';
 
-interface MobileViewProps extends AuthFormProps {
+interface MobileViewProps extends Omit<AuthFormProps, 'handleSubmit' | 'handleVerifyCode' | 'emailDomains' | 'canReserveNickname'> {
   message: string;
   onClearMessage: () => void;
   onMobileSubmit: (character: FixedCharacter) => void;
