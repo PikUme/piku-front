@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { InternalAxiosRequestConfig } from 'axios';
+import { AxiosError, type InternalAxiosRequestConfig } from 'axios';
 import { AUTH_TOKEN_KEY } from '@/lib/constants';
 
 const auth = vi.hoisted(() => ({
@@ -49,6 +49,24 @@ describe('공통 인증 인터셉터', () => {
     });
     expect(adapter).toHaveBeenCalledTimes(1);
     expect(auth.refreshAccessToken).not.toHaveBeenCalled();
+    expect(auth.handleAuthFailure).not.toHaveBeenCalled();
+  });
+
+  it('가입 오류에서 비밀번호와 인증 요청 정보를 제거하고 문제 응답은 유지한다', async () => {
+    const adapter = vi.fn(async (config: InternalAxiosRequestConfig) => {
+      throw new AxiosError('가입 실패', undefined, config, { sensitive: true }, {
+        config, status: 403, statusText: 'Forbidden', headers: {}, data: { detail: '가입 요청을 확인해주세요.' },
+      });
+    });
+    const error = (await api.post('/auth/signup', { password: 'secret', emailVerificationToken: 'proof' }, {
+      adapter, headers: { Authorization: 'Bearer secret' },
+    }).catch(error => error)) as AxiosError;
+    expect(error.response?.status).toBe(403);
+    expect(error.response?.data).toEqual({ detail: '가입 요청을 확인해주세요.' });
+    expect(error.config?.data).toBeUndefined();
+    expect(error.config?.headers.Authorization).toBeUndefined();
+    expect(error.request).toBeUndefined();
+    expect(JSON.stringify(error)).not.toContain('secret');
     expect(auth.handleAuthFailure).not.toHaveBeenCalled();
   });
 
