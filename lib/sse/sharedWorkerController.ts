@@ -35,6 +35,7 @@ interface SseEventSourceOptions {
 
 interface CreateControllerOptions {
   isSessionCurrent?: (session: AuthSession) => Promise<boolean>;
+  isSessionSuspensionCurrent?: (session: AuthSession) => Promise<boolean>;
   createEventSource: (
     url: string,
     options: SseEventSourceOptions,
@@ -72,6 +73,7 @@ const normalizeUnreadCount = (count: number): number =>
 export const createSseSharedWorkerController = ({
   createEventSource,
   isSessionCurrent,
+  isSessionSuspensionCurrent,
 }: CreateControllerOptions) => {
   const ports = new Map<SseWorkerMessagePort, PortState>();
   let token: string | null = null;
@@ -89,6 +91,7 @@ export const createSseSharedWorkerController = ({
   let unreadCount: number | null = null;
   let resyncPending = false;
   let resyncAgain = false;
+  let connectionLifetime = 0;
   const seenChanges = new Set<string>();
   let isRefreshingToken = false;
   let refreshSequence = 0;
@@ -323,6 +326,7 @@ export const createSseSharedWorkerController = ({
       closeEventSource();
       token = null;
       session = undefined;
+      connectionLifetime++;
       serverUrl = null;
       unreadCount = null;
       seenChanges.clear();
@@ -372,6 +376,8 @@ export const createSseSharedWorkerController = ({
     const finish = (valid: boolean) => {
       if (ports.get(port) !== state || state.attempt !== attempt || state.pendingClientId !== message.clientId) return;
       if (!valid || !compatibleConnection(incoming, message.serverUrl)) { rejectPort(port, state); return; }
+      // 새 포트가 활성화되면 이전 포트에서 지연된 중단 신호는 적용하지 않는다.
+      connectionLifetime++;
       // 원장 확인 전에는 기존 연결과 배지를 변경하지 않는다.
       if (!sameCredential(session, incoming)) adoptSession(incoming);
       session = incoming;
@@ -423,6 +429,31 @@ export const createSseSharedWorkerController = ({
         (message.session.id !== session.id || message.session.userId !== session.userId)) return;
 
     switch (message.type) {
+      case 'SUSPEND_SESSION': {
+        const incoming = message.session;
+        const owner = session;
+        const lifetime = connectionLifetime;
+        if (!owner || incoming.id !== owner.id || incoming.userId !== owner.userId ||
+            incoming.revision !== owner.revision || incoming.token !== owner.token) break;
+        // 포트는 곧 닫힐 수 있다. 다른 포트가 남아 있어도 해당 연결 수명만 중단한다.
+        const suspend = (valid: boolean) => {
+          if (!valid || lifetime !== connectionLifetime || !sameCredential(session, owner)) return;
+          connectionLifetime++;
+          token = null;
+          unreadCount = null;
+          resyncPending = false;
+          resyncAgain = false;
+          clearReconnectTimeout();
+          clearRefreshTimeout();
+          isRefreshingToken = false;
+          refreshPort = null;
+          closeEventSource();
+          broadcast({ type: 'SET_UNREAD_COUNT', count: 0 });
+        };
+        if (isSessionSuspensionCurrent) void isSessionSuspensionCurrent(incoming).then(suspend).catch(() => {});
+        else suspend(!isSessionCurrent);
+        break;
+      }
       case 'PING':
         renewLease(port);
         break;

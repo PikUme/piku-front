@@ -42,6 +42,7 @@ export type SseTabToWorkerMessage =
       expectedCount?: number;
       changeId?: string;
     }
+  | { type: 'SUSPEND_SESSION'; clientId: string; session: AuthSession }
   | { type: 'REFRESH_UNREAD_COUNT'; clientId: string; sessionId: string }
   | {
       type: 'DISCONNECT';

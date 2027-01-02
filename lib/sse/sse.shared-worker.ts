@@ -1,4 +1,4 @@
-import { isWorkerSessionCurrent } from './workerSessionGuard';
+import { isWorkerSessionCurrent, isWorkerSessionSuspensionCurrent } from './workerSessionGuard';
 import { EventSourcePolyfill } from 'event-source-polyfill';
 import {
   createSseSharedWorkerController,
@@ -8,6 +8,7 @@ import {
 
 const controller = createSseSharedWorkerController({
   isSessionCurrent: isWorkerSessionCurrent,
+  isSessionSuspensionCurrent: isWorkerSessionSuspensionCurrent,
   createEventSource: (url, options) =>
     new EventSourcePolyfill(url, options) as unknown as SseEventSourceLike,
 });

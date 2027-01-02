@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useVerifiedNotificationSession } from '@/lib/auth/useVerifiedNotificationSession';
 import { hasSharedSessionLedger, assertNotificationSession } from '@/lib/auth/sessionLedger';
 import useAuthStore from '../store/authStore';
-import { getAuthSession, sameSession, type AuthSession } from '@/lib/auth/sessionCoordinator';
+import { getAuthSession, isLoginAttemptPending, sameSession, type AuthSession } from '@/lib/auth/sessionCoordinator';
 import { getServerURL } from '@/lib/utils/url';
 import { EventSourcePolyfill } from 'event-source-polyfill';
 import useNotificationStore from '../store/notificationStore';
@@ -222,6 +222,12 @@ const SSEInitializer = () => {
       let workerSession = getAuthSession();
       const handleSessionChange = () => {
         const current = getAuthSession();
+        if (isLoginAttemptPending() || (sameSession(owner, current) && current.transitioning)) {
+          sharedWorkerConnection?.suspendSession(workerSession);
+          sharedWorkerConnection?.dispose();
+          sharedWorkerConnection = null;
+          return;
+        }
         if (sameSession(workerSession, current) && workerSession.revision === current.revision &&
             Boolean(workerSession.loggingOut) === Boolean(current.loggingOut)) return;
         workerSession = current;

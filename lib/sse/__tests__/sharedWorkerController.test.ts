@@ -369,3 +369,59 @@ it('첫 숫자 전 읽음 변경도 이전 초기값을 버리고 한 연결로 
   first.send({ type: 'DISCONNECT', clientId: 'first' });
   second.send({ type: 'DISCONNECT', clientId: 'second' });
 });
+
+it('로그인 시도 중 다른 포트가 남아도 이전 숫자를 폐기하고 거절 후 새 초기값을 받는다', async () => {
+  const sources: Source[] = [];
+  const controller = createSseSharedWorkerController({
+    isSessionCurrent: async () => true, isSessionSuspensionCurrent: async () => true,
+    createEventSource: () => { const source = new Source(); sources.push(source); return source; },
+  });
+  const first = new Port(), second = new Port(), restored = new Port();
+  for (const [port, clientId] of [[first, 'first'], [second, 'second']] as const) {
+    controller.connectPort(port);
+    port.send({ type: 'CONNECT', clientId, session: a, token: a.token!, serverUrl: '/api' });
+    await Promise.resolve();
+  }
+  sources[0].onmessage?.({ data: '7' }); await Promise.resolve(); await Promise.resolve();
+  first.send({ type: 'SUSPEND_SESSION', clientId: 'first', session: a });
+  first.send({ type: 'DISCONNECT', clientId: 'first' });
+  await Promise.resolve();
+  expect(sources[0].close).toHaveBeenCalled();
+  sources[0].onmessage?.({ data: 'old' });
+  expect(second.postMessage).toHaveBeenLastCalledWith({ type: 'SET_UNREAD_COUNT', count: 0 });
+  second.postMessage.mockClear();
+  controller.connectPort(restored);
+  restored.send({ type: 'CONNECT', clientId: 'restored', session: a, token: a.token!, serverUrl: '/api' });
+  await Promise.resolve();
+  expect(sources).toHaveLength(2);
+  expect(restored.postMessage).not.toHaveBeenCalledWith({ type: 'SET_UNREAD_COUNT', count: 7 });
+  sources[1].onmessage?.({ data: '8' }); await Promise.resolve(); await Promise.resolve();
+  sources[1].onmessage?.({ data: 'new' });
+  for (let n = 0; n < 10; n++) await Promise.resolve();
+  expect(second.postMessage).toHaveBeenLastCalledWith({ type: 'SET_UNREAD_COUNT', count: 9 });
+  restored.send({ type: 'DISCONNECT', clientId: 'restored' });
+  second.send({ type: 'DISCONNECT', clientId: 'second' });
+});
+
+it('지연된 로그인 중단은 복원된 연결을 닫지 않고 일반 포트 해제도 연결을 유지한다', async () => {
+  const sources: Source[] = [];
+  let finish!: (valid: boolean) => void;
+  const controller = createSseSharedWorkerController({
+    isSessionCurrent: async () => true,
+    isSessionSuspensionCurrent: () => new Promise(resolve => { finish = resolve; }),
+    createEventSource: () => { const source = new Source(); sources.push(source); return source; },
+  });
+  const first = new Port(), second = new Port();
+  controller.connectPort(first);
+  first.send({ type: 'CONNECT', clientId: 'first', session: a, token: a.token!, serverUrl: '/api' });
+  await Promise.resolve();
+  first.send({ type: 'SUSPEND_SESSION', clientId: 'first', session: a });
+  first.send({ type: 'DISCONNECT', clientId: 'first' });
+  controller.connectPort(second);
+  second.send({ type: 'CONNECT', clientId: 'second', session: a, token: a.token!, serverUrl: '/api' });
+  await Promise.resolve();
+  finish(true); await Promise.resolve();
+  expect(sources).toHaveLength(2);
+  expect(sources[1].close).not.toHaveBeenCalled();
+  second.send({ type: 'DISCONNECT', clientId: 'second' });
+});

@@ -17,6 +17,7 @@ interface SseSharedWorkerConnection {
   clientId: string;
   notifyVisible: (token: string | null, session?: AuthSession) => void;
   postSessionChanged: (session: AuthSession) => void;
+  suspendSession: (session: AuthSession) => void;
   postTokenRefreshSucceeded: (token: string, session?: AuthSession, requestId?: number) => void;
   postTokenRefreshFailed: (hasAccessToken: boolean, session?: AuthSession, requestId?: number) => void;
   dispose: () => void;
@@ -151,6 +152,9 @@ export const createSseSharedWorkerConnection = ({
           token: visibleToken,
           ...(currentSession ? { session: currentSession } : {}),
         } satisfies SseTabToWorkerMessage);
+      },
+      suspendSession: (currentSession) => {
+        port.postMessage({ type: 'SUSPEND_SESSION', clientId, session: currentSession } satisfies SseTabToWorkerMessage);
       },
       postSessionChanged: (currentSession) => {
         port.postMessage({

@@ -45,6 +45,45 @@ const applyRequestSession = (config: InternalAxiosRequestConfig, session: AuthSe
 
 const safeError = safeAxiosError;
 
+// 원장 확인과 정상 갱신이 겹치면 같은 로그인만 잠금 해제 후 다시 확인한다.
+const validateSessionAcrossRefresh = async (
+  expected: AuthSession, allowUnrecorded: boolean, notificationUserId?: string,
+): Promise<AuthSession> => {
+  let candidate = getAuthSession();
+  for (let attempt = 0; attempt < 4; attempt++) {
+    if (!sameSession(expected, candidate) || candidate.loggingOut || candidate.transitioning ||
+        candidate.failureId || candidate.verificationPending ||
+        (expected.userId && candidate.userId !== expected.userId) ||
+        candidate.revision < expected.revision ||
+        (candidate.revision === expected.revision && candidate.token !== expected.token))
+      throw new axios.CanceledError();
+    if (candidate.uncertain) {
+      await withAuthCookieLock(async () => {});
+      const latest = getAuthSession();
+      if (latest.uncertain && latest.revision === candidate.revision && latest.token === candidate.token)
+        throw new axios.CanceledError();
+      candidate = latest;
+      continue;
+    }
+    try {
+      if (notificationUserId) await assertNotificationSession(candidate, notificationUserId);
+      else await assertSessionCurrent(candidate, allowUnrecorded);
+    } catch {
+      const latest = getAuthSession();
+      if (latest.id === candidate.id && latest.revision === candidate.revision &&
+          latest.token === candidate.token && !latest.uncertain) throw new axios.CanceledError();
+      candidate = latest;
+      continue;
+    }
+    const latest = getAuthSession();
+    if (latest.id === candidate.id && latest.revision === candidate.revision &&
+        latest.token === candidate.token && !latest.uncertain && !latest.loggingOut &&
+        !latest.transitioning && !latest.failureId && !latest.verificationPending) return latest;
+    candidate = latest;
+  }
+  throw new axios.CanceledError();
+};
+
 // 공개 화면에서 실제 사용하는 경로와 메서드만 익명 요청으로 전환할 수 있다.
 const isPublicRequest = (config: InternalAxiosRequestConfig) => {
   if (config.notificationDetail || config.guardFreshAuth || config.expectedUserId !== undefined ||
@@ -241,8 +280,10 @@ api.interceptors.request.use(async config => {
   }
   if (config.anonymousPublic && publicRequest) return anonymousPublicRequest();
   if (session.token && config.authSession) {
-    try { await assertSessionCurrent(session, config.url === '/auth/me' || config.url === '/auth/logout'); }
-    catch {
+    try {
+      if (config.url === '/auth/logout') await assertSessionCurrent(session, true);
+      else session = await validateSessionAcrossRefresh(session, config.url === '/auth/me');
+    } catch {
       // 기존 로그인 이행 중 원장이 없거나 익명으로 수렴한 경우 공개 경로만 익명으로 허용한다.
       if (publicRequest) {
         const { default: useAuthStore } = await import('@/components/store/authStore');
@@ -278,8 +319,9 @@ api.interceptors.request.use(async config => {
     (typeof config.url === 'string' && /^\/sse(?:\/|$)/.test(config.url));
   if (notificationRequest) {
     if (!session.userId) throw new axios.CanceledError();
-    try { await assertNotificationSession(session, session.userId); }
-    catch { throw new axios.CanceledError(); }
+    session = await validateSessionAcrossRefresh(session, false, session.userId);
+    applyRequestSession(config, session);
+    token = session.token;
   }
   if (typeof config.url === 'string' && config.method?.toLowerCase() === 'get' &&
       (/^\/auth\/me$/.test(config.url) || /^\/sse\/(notifications|subscribe)$/.test(config.url) ||
@@ -335,15 +377,15 @@ api.interceptors.response.use(
     if (current.loggingOut && response.config.authSession && response.config.url !== '/auth/logout' && !sentDiaryCreated)
       throw new axios.CanceledError();
     if (current.token && response.config.authSession && response.config.url !== '/auth/logout' && !sentDiaryCreated) {
-      try { await assertSessionCurrent(current, response.config.url === '/auth/me'); }
-      catch { throw new axios.CanceledError(); }
+      current = await validateSessionAcrossRefresh(sentSession ?? current, response.config.url === '/auth/me',
+        response.config.notificationDetail || /^\/sse(?:\/|$)/.test(response.config.url ?? '')
+          ? sentSession?.userId : undefined);
     }
     if (response.config.notificationDetail ||
         (typeof response.config.url === 'string' && /^\/sse(?:\/|$)/.test(response.config.url))) {
       const expected = requestSession(response.config);
       if (!expected?.userId || !sameSession(expected, current)) throw new axios.CanceledError();
-      try { await assertNotificationSession(current, expected.userId); }
-      catch { throw new axios.CanceledError(); }
+      current = await validateSessionAcrossRefresh(expected, false, expected.userId);
     }
     if ((!sentDiaryCreated && isStaleFreshRequest(response.config)) ||
         (!sentDiaryCreated && response.config.authSession &&

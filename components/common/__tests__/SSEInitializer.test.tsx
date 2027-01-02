@@ -33,7 +33,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import useAuthStore from '@/components/store/authStore';
 import useNotificationStore from '@/components/store/notificationStore';
 import SSEInitializer from '../SSEInitializer';
-import { getAuthSession, markSessionLoggingOut, newAuthSession, writeAuthSession } from '@/lib/auth/sessionCoordinator';
+import { beginLocalLoginAttempt, getAuthSession, markSessionLoggingOut, newAuthSession, writeAuthSession } from '@/lib/auth/sessionCoordinator';
 import type { SseWorkerToTabMessage } from '@/lib/sse/sharedWorkerProtocol';
 import { NOTIFICATION_CHANGE_KEY, publishNotificationChange } from '@/lib/notifications/sessionChanges';
 
@@ -210,6 +210,24 @@ describe('SSEInitializer', async () => {
     await act(async () => { reject(new Error('offline')); await handling; });
     expect(eventSources).toHaveLength(1);
     guard.mockRestore();
+  });
+
+  it('로그인 시도는 포트를 해제하기 전에 해당 워커 연결을 중단한다', async () => {
+    vi.stubGlobal('SharedWorker', MockSharedWorker);
+    render(<SSEInitializer />);
+    await act(async () => {});
+    const port = sharedWorkerPorts[0];
+    await act(async () => { port.receive({ type: 'READY' }); });
+    const current = getAuthSession();
+    let finish!: () => void;
+    await act(async () => { finish = beginLocalLoginAttempt(); });
+    const messages = port.postMessage.mock.calls.map(([message]) => message);
+    const suspend = messages.findIndex(message => message.type === 'SUSPEND_SESSION');
+    const disconnect = messages.findIndex(message => message.type === 'DISCONNECT');
+    expect(suspend).toBeGreaterThanOrEqual(0);
+    expect(disconnect).toBeGreaterThan(suspend);
+    expect(messages[suspend].session).toEqual(current);
+    await act(async () => { finish(); });
   });
 
   it('SharedWorker가 전달한 unread count 메시지를 notificationStore에 반영한다', async () => {

@@ -210,6 +210,47 @@ describe('공통 인증 원장', () => {
     await ledger.assertNotificationSession(getAuthSession(), 'a');
   });
 
+  it.each(['요청', '응답'])('원장 %s 확인 중 시작한 정상 갱신은 같은 로그인만 한 번 처리한다', async phase => {
+    const ledger = await import('../sessionLedger');
+    const { default: api } = await import('@/lib/api/api');
+    const { refreshAccessToken } = await import('../tokenManager');
+    const { default: axios } = await import('axios');
+    const a = newAuthSession('token-a', 'a');
+    writeAuthSession(a); await ledger.commitAuthSession(a, a, true);
+    let releaseRead!: () => void, respond!: () => void, renew!: () => void;
+    const adapter = vi.fn(async config => {
+      if (phase === '응답') await new Promise<void>(resolve => { respond = resolve; });
+      return { config, status: 204, statusText: 'No Content', data: {}, headers: {} };
+    });
+    const reissue = vi.spyOn(axios, 'post').mockImplementation(async () => {
+      await new Promise<void>(resolve => { renew = resolve; });
+      return { headers: { authorization: 'Bearer renewed' } };
+    });
+    const originalOpen = db.open.getMockImplementation()!;
+    const delayRead = () => db.open.mockImplementationOnce(() => {
+      const request: any = {};
+      releaseRead = () => {
+        const actual: any = originalOpen();
+        queueMicrotask(() => { request.result = actual.result; request.onsuccess?.(); });
+      };
+      return request;
+    });
+    if (phase === '요청') delayRead();
+    const operation = api.patch('/sse/1', undefined, { adapter });
+    if (phase === '응답') {
+      await vi.waitFor(() => expect(adapter).toHaveBeenCalledTimes(1));
+      delayRead(); respond();
+    }
+    await vi.waitFor(() => expect(releaseRead).toBeTypeOf('function'));
+    const refresh = refreshAccessToken(a);
+    await vi.waitFor(() => expect(reissue).toHaveBeenCalledTimes(1));
+    releaseRead(); renew();
+    await expect(refresh).resolves.toBe('renewed');
+    await expect(operation).resolves.toMatchObject({ status: 204 });
+    expect(adapter).toHaveBeenCalledTimes(1);
+    expect(adapter.mock.calls[0][0].headers.Authorization).toBe(phase === '요청' ? 'Bearer renewed' : 'Bearer token-a');
+  });
+
   it('후보 확인 유실 뒤 로그인 거절은 이전 계정을 복원하지 않는다', async () => {
     const ledger = await import('../sessionLedger');
     const { login } = await import('@/lib/api/auth');
