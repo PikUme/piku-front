@@ -202,23 +202,35 @@ api.interceptors.request.use(async config => {
     ['/auth/email-domains', '/auth/send-verification/sign-up', '/auth/send-verification/password-reset',
       '/auth/verify-code', '/auth/password-reset'].includes(config.url);
   const publicFeed = config.url === '/diary' && config.method?.toLowerCase() === 'get';
-  if ((session.loggingOut || session.uncertain) && (publicAuth || publicFeed)) {
+  const anonymousPublicRequest = () => {
     delete config.authSession;
     delete config.headers.Authorization;
     config.skipAuthRefresh = true;
     return config;
-  }
+  };
+  const endedUncertain = (current: typeof session) => current.uncertain &&
+    (current.transitioning || current.failureId || current.verificationPending);
+  if ((session.loggingOut || endedUncertain(session)) && (publicAuth || publicFeed)) return anonymousPublicRequest();
   if (session.uncertain && config.url !== '/auth/logout') {
-    if (session.transitioning || session.failureId) throw new axios.CanceledError();
-    const before = session;
+    if (session.transitioning || session.failureId || session.verificationPending) throw new axios.CanceledError();
+    const before = requestSession(config) ?? session;
     await withAuthCookieLock(async () => {});
     session = getAuthSession();
-    if (!sameSession(before, session) || session.uncertain || session.transitioning || session.failureId)
+    if (!sameSession(before, session)) throw new axios.CanceledError();
+    if ((session.loggingOut || endedUncertain(session)) && (publicAuth || publicFeed)) return anonymousPublicRequest();
+    if (session.uncertain || session.transitioning || session.failureId || session.verificationPending)
       throw new axios.CanceledError();
   }
   if (session.token && config.authSession) {
     try { await assertSessionCurrent(session, config.url === '/auth/me' || config.url === '/auth/logout'); }
-    catch { throw new axios.CanceledError(); }
+    catch {
+      // 원장 불일치로 화면이 익명 상태에 수렴한 뒤에는 공개 경로만 익명으로 허용한다.
+      if (publicAuth || publicFeed) {
+        const { default: useAuthStore } = await import('@/components/store/authStore');
+        if (useAuthStore.getState().authStatus === 'anonymous') return anonymousPublicRequest();
+      }
+      throw new axios.CanceledError();
+    }
   }
   if (hasMismatchedTokenOwner(session)) {
     if (!session.loggingOut) await handleAuthFailure(session);
@@ -281,17 +293,18 @@ api.interceptors.response.use(
     if (response.config.authSession?.id === 'legacy')
       response.config.authSession.legacySourceFingerprint = await legacyFingerprint(requestSession(response.config)?.token ?? null);
     let current = getAuthSession();
+    // 확정된 일기 작성 응답은 계정 전환 뒤에도 날짜 초안 정리에 전달한다.
+    const sentDiaryCreated = response.config.method?.toLowerCase() === 'post' &&
+      response.config.url === '/diary' && Boolean(response.config.expectedUserId) && response.status === 201;
     // 정상 갱신 중 도착한 응답은 잠금 해제 후 같은 로그인인지 확인한다.
     const sentSession = requestSession(response.config);
-    if (current.uncertain && !current.transitioning && !current.failureId && sentSession &&
+    if (!sentDiaryCreated && current.uncertain && !current.transitioning && !current.failureId && sentSession &&
         sameSession(sentSession, current) && response.config.url !== '/auth/logout') {
       await withAuthCookieLock(async () => {});
       current = getAuthSession();
     }
     if ((current.uncertain || current.transitioning || current.failureId) && response.config.authSession &&
-        response.config.url !== '/auth/logout') throw new axios.CanceledError();
-    const sentDiaryCreated = response.config.method?.toLowerCase() === 'post' &&
-      response.config.url === '/diary' && response.config.expectedUserId && response.status === 201;
+        response.config.url !== '/auth/logout' && !sentDiaryCreated) throw new axios.CanceledError();
     // 로그아웃 전에 보낸 일반 요청은 화면의 인증 상태를 복원할 수 없다.
     if (current.loggingOut && response.config.authSession && response.config.url !== '/auth/logout' && !sentDiaryCreated)
       throw new axios.CanceledError();
@@ -306,8 +319,8 @@ api.interceptors.response.use(
       try { await assertNotificationSession(current, expected.userId); }
       catch { throw new axios.CanceledError(); }
     }
-    if (isStaleFreshRequest(response.config) ||
-        (!response.config.expectedUserId && response.config.authSession &&
+    if ((!sentDiaryCreated && isStaleFreshRequest(response.config)) ||
+        (!sentDiaryCreated && response.config.authSession &&
           !sameSession(requestSession(response.config)!, getAuthSession()))) throw new axios.CanceledError();
     if (response.config.guardFreshAuth && response.config.url === '/auth/me' && response.status === 200) {
       const id = response.data?.user?.id;

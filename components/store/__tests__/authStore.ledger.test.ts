@@ -1,5 +1,5 @@
 import { webcrypto } from 'node:crypto';
-import axios, { AxiosError } from 'axios';
+import axios, { AxiosError, type AxiosResponse } from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getAuthSession, newAuthSession, writeAuthSession, type AuthSession } from '@/lib/auth/sessionCoordinator';
 
@@ -165,6 +165,54 @@ describe('실제 인증 복구와 공유 원장', () => {
     expect(reissue).toHaveBeenCalledTimes(1);
   });
 
+  it('정상 재발급 중 피드 커서는 잠금 뒤 새 인증으로 한 번만 전송한다', async () => {
+    const ledger = await import('@/lib/auth/sessionLedger');
+    const a = newAuthSession('token-a', 'a');
+    writeAuthSession(a); await ledger.commitAuthSession(a, a, true);
+    const { default: api } = await import('@/lib/api/api');
+    const { getFeedCursor } = await import('@/lib/api/feed');
+    const { refreshAccessToken } = await import('@/lib/auth/tokenManager');
+    let renew!: () => void;
+    const reissue = vi.spyOn(axios, 'post').mockImplementation(async () => {
+      await new Promise<void>(resolve => { renew = resolve; });
+      return { headers: { authorization: 'Bearer renewed-a' } };
+    });
+    vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { user: { id: 'a' } } });
+    const adapter = vi.fn(async config => ({ config, status: 200, statusText: 'OK',
+      data: { items: [], nextCursor: null, hasNext: false }, headers: {} }));
+    api.defaults.adapter = adapter;
+    const refresh = refreshAccessToken(a);
+    await vi.waitFor(() => expect(reissue).toHaveBeenCalledTimes(1));
+    const feed = getFeedCursor('friend-bucket');
+    await Promise.resolve(); await Promise.resolve();
+    expect(adapter).not.toHaveBeenCalled();
+    renew();
+    await refresh; await feed;
+    expect(adapter).toHaveBeenCalledTimes(1);
+    const config = adapter.mock.calls[0][0];
+    expect(config.headers.Authorization).toBe('Bearer renewed-a');
+    expect(config.authSession).toMatchObject({ id: a.id, revision: 1 });
+    expect(config.params).toMatchObject({ cursor: 'friend-bucket', limit: 20 });
+  });
+
+  it('재발급 결과가 불명으로 끝나면 공개 피드는 익명으로 보낸다', async () => {
+    const ledger = await import('@/lib/auth/sessionLedger');
+    const a = newAuthSession('token-a', 'a');
+    writeAuthSession(a); await ledger.commitAuthSession(a, a, true);
+    const { default: api } = await import('@/lib/api/api');
+    const { getFeedCursor } = await import('@/lib/api/feed');
+    const { refreshAccessToken } = await import('@/lib/auth/tokenManager');
+    vi.spyOn(axios, 'post').mockRejectedValue({ response: { status: 503 } });
+    await expect(refreshAccessToken(a)).rejects.toThrow();
+    const adapter = vi.fn(async config => ({ config, status: 200, statusText: 'OK',
+      data: { items: [], nextCursor: null, hasNext: false }, headers: {} }));
+    api.defaults.adapter = adapter;
+    await getFeedCursor();
+    expect(adapter).toHaveBeenCalledTimes(1);
+    expect(adapter.mock.calls[0][0].headers.Authorization).toBeUndefined();
+    expect(adapter.mock.calls[0][0].authSession).toBeUndefined();
+  });
+
   it('보류 후보는 계정 교체 후 채택하지 않는다', async () => {
     const ledger = await import('@/lib/auth/sessionLedger');
     const a = newAuthSession('token-a', 'a');
@@ -200,4 +248,55 @@ describe('실제 인증 복구와 공유 원장', () => {
     expect(store.getState().authStatus).toBe('authenticated');
     expect(reissue).toHaveBeenCalledTimes(1);
   });
+
+  it('전송된 일기 작성의 확정 201만 계정 전환 중에도 전달한다', async () => {
+    const ledger = await import('@/lib/auth/sessionLedger');
+    const a = newAuthSession('token-a', 'a'), b = newAuthSession('token-b', 'b');
+    writeAuthSession(a); await ledger.commitAuthSession(a, a, true);
+    const { default: api } = await import('@/lib/api/api');
+    vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { user: { id: 'a' } } });
+    const pending: Array<{ config: any; finish: (status: number) => void }> = [];
+    api.defaults.adapter = vi.fn(config => new Promise<AxiosResponse>(resolve => {
+      pending.push({ config, finish: status => resolve({ config, status, statusText: 'OK', data: {}, headers: {} }) });
+    }));
+    const created = api.post('/diary', {}, { expectedUserId: 'a' });
+    const other = api.post('/diary', {}, { expectedUserId: 'a' });
+    const otherResult = expect(other).rejects.toMatchObject({ code: 'ERR_CANCELED' });
+    await vi.waitFor(() => expect(pending).toHaveLength(2));
+    await ledger.commitAuthSession(b, a, true);
+    pending[0].finish(201); pending[1].finish(200);
+    await expect(created).resolves.toMatchObject({ status: 201 });
+    await otherResult;
+  });
+
+  it('원장 불일치로 익명 확정 후 공개 경로만 자격 없이 허용한다', async () => {
+    const ledger = await import('@/lib/auth/sessionLedger');
+    const a = newAuthSession('token-a', 'a'), b = newAuthSession('token-b', 'b');
+    writeAuthSession(a); await ledger.commitAuthSession(a, a, true);
+    await ledger.commitAuthSession(b, a, true); writeAuthSession(a);
+    localStorage.setItem('auth-storage', JSON.stringify({
+      state: { isLoggedIn: true, user: { id: 'a', email: 'a@example.test', nickname: 'a', avatar: '' } }, version: 0,
+    }));
+    const { default: store } = await import('../authStore');
+    const { default: api } = await import('@/lib/api/api');
+    const { getFeedCursor } = await import('@/lib/api/feed');
+    await store.getState().checkAuth();
+    expect(store.getState().authStatus).toBe('anonymous');
+    const adapter = vi.fn(async config => ({ config, status: 200, statusText: 'OK',
+      data: { items: [], nextCursor: null, hasNext: false }, headers: {} }));
+    api.defaults.adapter = adapter;
+    await api.get('/auth/email-domains');
+    for (const path of ['/auth/send-verification/sign-up', '/auth/send-verification/password-reset',
+      '/auth/verify-code', '/auth/password-reset']) await api.post(path, {});
+    await getFeedCursor();
+    await expect(api.get('/sse/notifications')).rejects.toMatchObject({ code: 'ERR_CANCELED' });
+    expect(adapter).toHaveBeenCalledTimes(6);
+    for (const [config] of adapter.mock.calls) {
+      expect(config.headers.Authorization).toBeUndefined();
+      expect(config.authSession).toBeUndefined();
+    }
+    expect(getAuthSession().id).toBe(a.id);
+    expect(db.read()?.id).toBe(b.id);
+  });
+
 });

@@ -46,14 +46,14 @@ const isAnonymousDiaryNotification = (notification: Notification) =>
 
 const NotificationsClient = () => {
   const { user, authStatus } = useAuthStore();
-  const { identityVerified, credentialVerified } = useVerifiedNotificationSession(user?.id, authStatus === 'authenticated');
+  const { retainedIdentity, identityVerified, credentialVerified } = useVerifiedNotificationSession(user?.id, authStatus === 'authenticated');
   const session = getAuthSession();
-  if (!identityVerified || authStatus !== 'authenticated' || !user || !session.token ||
+  if ((!identityVerified && !retainedIdentity) || authStatus !== 'authenticated' || !user || !session.token ||
       session.loggingOut || session.transitioning || session.failureId || session.userId !== user.id) return null;
-  return <SessionNotifications key={session.id + ':' + user.id} credentialVerified={credentialVerified} />;
+  return <SessionNotifications key={session.id + ':' + user.id} visible={identityVerified} credentialVerified={credentialVerified} />;
 };
 
-const SessionNotifications = ({ credentialVerified }: { credentialVerified: boolean }) => {
+const SessionNotifications = ({ visible, credentialVerified }: { visible: boolean; credentialVerified: boolean }) => {
   const queryClient = useQueryClient();
   const router = useRouter();
   const { user, isLoggedIn } = useAuthStore();
@@ -104,7 +104,7 @@ const SessionNotifications = ({ credentialVerified }: { credentialVerified: bool
   }, []);
   const isDetailSkeletonVisible = useDelayedLoading(isLoadingDetail);
   const isDesktop = useMediaQuery({ query: '(min-width: 768px)' });
-  useBodyScrollLock(Boolean(selectedDiary || isDetailSkeletonVisible));
+  useBodyScrollLock(Boolean(visible && (selectedDiary || isDetailSkeletonVisible)));
 
   const {
     data,
@@ -330,6 +330,8 @@ const SessionNotifications = ({ credentialVerified }: { credentialVerified: bool
     [isFetchingNextPage, hasNextPage, fetchNextPage]
   );
 
+  // 같은 로그인은 확인 중에도 모달 상태를 보존하고 화면만 잠시 숨긴다.
+  if (!visible) return null;
   if (isLoading) {
     return (
       <div className="flex items-center justify-center h-64">

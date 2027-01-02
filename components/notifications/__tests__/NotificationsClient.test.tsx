@@ -1,5 +1,7 @@
 // 단위 테스트에서는 세션 원장을 메모리의 현재 세션으로 대체한다.
 // 원장 자체의 트랜잭션은 별도 테스트에서 실제 구현을 사용한다.
+const verificationControl = vi.hoisted(() => ({ realHook: false, verify: vi.fn() }));
+
 vi.mock('@/lib/auth/sessionLedger', async () => {
   const sessions = await import('@/lib/auth/sessionCoordinator');
   return {
@@ -14,7 +16,8 @@ vi.mock('@/lib/auth/sessionLedger', async () => {
     },
     commitAuthSession: async (next: import('@/lib/auth/sessionCoordinator').AuthSession) => sessions.writeAuthSession(next),
     recordVerifiedSession: async (expected: import('@/lib/auth/sessionCoordinator').AuthSession) => expected,
-    verifyNotificationSession: async (expected: import('@/lib/auth/sessionCoordinator').AuthSession) => expected,
+    verifyNotificationSession: async (expected: import('@/lib/auth/sessionCoordinator').AuthSession) =>
+      verificationControl.realHook ? verificationControl.verify(expected) : expected,
     assertNotificationSession: async (expected: import('@/lib/auth/sessionCoordinator').AuthSession, userId: string) => {
       const current = sessions.getAuthSession();
       if (!sessions.sameSession(expected, current) || current.loggingOut || current.userId !== userId)
@@ -22,12 +25,15 @@ vi.mock('@/lib/auth/sessionLedger', async () => {
     },
   };
 });
-vi.mock('@/lib/auth/useVerifiedNotificationSession', () => ({
-  useVerifiedNotificationSession: (userId?: string, enabled = true) => ({
-    identityVerified: !!userId && enabled,
-    credentialVerified: !!userId && enabled,
-  }),
-}));
+vi.mock('@/lib/auth/useVerifiedNotificationSession', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/lib/auth/useVerifiedNotificationSession')>();
+  return {
+    useVerifiedNotificationSession: (userId?: string, enabled = true) => verificationControl.realHook
+      ? actual.useVerifiedNotificationSession(userId, enabled)
+      : { retainedIdentity: !!userId && enabled, identityVerified: !!userId && enabled,
+          credentialVerified: !!userId && enabled },
+  };
+});
 import { newAuthSession, writeAuthSession } from '@/lib/auth/sessionCoordinator';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, act } from '@testing-library/react';
@@ -612,6 +618,42 @@ describe('NotificationsClient', () => {
     await waitFor(() => {
       expect(screen.queryByTestId('diary-detail-modal')).not.toBeInTheDocument();
     });
+  });
+
+  it('같은 로그인으로 탭에 복귀할 때 확인 중 상세를 숨기고 기존 히스토리와 함께 복원한다', async () => {
+    verificationControl.realHook = true;
+    verificationControl.verify.mockImplementation(async session => session);
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+    const push = vi.spyOn(window.history, 'pushState');
+    mockGetNotifications.mockResolvedValue(makePage([makeNotification({ isRead: true })]));
+    const view = renderClient();
+    try {
+      fireEvent.click(await screen.findByText('liked your diary'));
+      expect(await screen.findByTestId('diary-detail-modal')).toBeInTheDocument();
+      await waitFor(() => expect(window.history.state?.modal).toBe('notification-diary-detail'));
+      const pushes = push.mock.calls.length;
+      visibility.mockReturnValue('hidden');
+      act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+      let finish!: (session: ReturnType<typeof newAuthSession>) => void;
+      verificationControl.verify.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+      visibility.mockReturnValue('visible');
+      act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+      expect(screen.queryByTestId('diary-detail-modal')).not.toBeInTheDocument();
+      expect(screen.queryByText('liked your diary')).not.toBeInTheDocument();
+      await act(async () => { finish(JSON.parse(localStorage.getItem('piku-auth-session-v1')!)); });
+      expect(await screen.findByTestId('diary-detail-modal')).toBeInTheDocument();
+      expect(push).toHaveBeenCalledTimes(pushes);
+      expect(window.history.state?.modal).toBe('notification-diary-detail');
+      fireEvent.popState(window, { state: null });
+      await waitFor(() => expect(screen.queryByTestId('diary-detail-modal')).not.toBeInTheDocument());
+    } finally {
+      view.unmount();
+      visibility.mockRestore();
+      push.mockRestore();
+      verificationControl.realHook = false;
+      verificationControl.verify.mockReset();
+      window.history.replaceState(null, '');
+    }
   });
 
   it('모바일에서 REPLY 알림 클릭 시 DiaryStoryModal을 연다', async () => {
