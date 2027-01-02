@@ -1,20 +1,31 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { InternalAxiosRequestConfig } from 'axios';
+import { AUTH_TOKEN_KEY } from '@/lib/constants';
 
 const auth = vi.hoisted(() => ({
-  getAccessToken: vi.fn(),
   refreshAccessToken: vi.fn(),
   handleAuthFailure: vi.fn(),
 }));
-vi.mock('@/lib/auth/tokenManager', () => auth);
+vi.mock('@/lib/auth/tokenManager', async importOriginal => ({
+  ...await importOriginal<typeof import('@/lib/auth/tokenManager')>(),
+  ...auth,
+}));
 import api from '../api';
 
 describe('공통 인증 인터셉터', () => {
   beforeEach(() => {
     vi.resetAllMocks();
-    auth.getAccessToken.mockReturnValue('old-token');
+    localStorage.clear();
+    localStorage.setItem(AUTH_TOKEN_KEY, 'old-token');
+    // 세션 갱신을 지원하는 인증 인터셉터에서도 실제 저장소 변경을 관찰한다.
+    localStorage.setItem('piku-auth-session-v1', JSON.stringify({
+      id: 'test-session', revision: 0, token: 'old-token',
+    }));
     auth.refreshAccessToken.mockImplementation(async () => {
-      auth.getAccessToken.mockReturnValue('new-token');
+      localStorage.setItem(AUTH_TOKEN_KEY, 'new-token');
+      localStorage.setItem('piku-auth-session-v1', JSON.stringify({
+        id: 'test-session', revision: 1, token: 'new-token',
+      }));
       return 'new-token';
     });
   });
