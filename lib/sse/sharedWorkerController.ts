@@ -88,6 +88,7 @@ export const createSseSharedWorkerController = ({
   let isFirstMessage = true;
   let unreadCount: number | null = null;
   let resyncPending = false;
+  let resyncAgain = false;
   const seenChanges = new Set<string>();
   let isRefreshingToken = false;
   let refreshSequence = 0;
@@ -138,6 +139,8 @@ export const createSseSharedWorkerController = ({
     clearReconnectTimeout();
     closeEventSource();
     if (accountChanged) {
+      resyncPending = false;
+      resyncAgain = false;
       unreadCount = null;
       broadcast({ type: 'SET_UNREAD_COUNT', count: 0 });
     }
@@ -177,8 +180,17 @@ export const createSseSharedWorkerController = ({
       if (isFirstMessage) {
         const nextCount = parseInt(event.data, 10);
         if (Number.isSafeInteger(nextCount) && nextCount >= 0 && /^\d+$/.test(event.data)) {
+          // 연결을 연 뒤 변경이 더 들어오면 이 초기값은 오래되었을 수 있다.
+          if (resyncPending && resyncAgain) {
+            resyncAgain = false;
+            closeEventSource();
+            clearReconnectTimeout();
+            connect();
+            return;
+          }
           unreadCount = normalizeUnreadCount(nextCount);
           resyncPending = false;
+          resyncAgain = false;
           broadcast({ type: 'SET_UNREAD_COUNT', count: unreadCount, snapshot: true });
           isFirstMessage = false;
         }
@@ -278,8 +290,12 @@ export const createSseSharedWorkerController = ({
   };
 
   const refreshUnreadSnapshot = () => {
-    if (resyncPending) return;
+    if (resyncPending) {
+      resyncAgain = true;
+      return;
+    }
     resyncPending = true;
+    resyncAgain = false;
     closeEventSource();
     clearReconnectTimeout();
     connect();
@@ -311,6 +327,7 @@ export const createSseSharedWorkerController = ({
       unreadCount = null;
       seenChanges.clear();
       resyncPending = false;
+      resyncAgain = false;
       isRefreshingToken = false;
       refreshPort = null;
       transportErrorCount = 0;
@@ -493,6 +510,12 @@ export const createSseSharedWorkerController = ({
             if (seenChanges.has(message.changeId)) return;
             seenChanges.add(message.changeId);
             if (seenChanges.size > 256) seenChanges.delete(seenChanges.values().next().value!);
+          }
+          // 진행 중인 초기값보다 나중에 적용된 변경은 새 서버 조회에 포함한다.
+          if (resyncPending || isFirstMessage) {
+            resyncPending = true;
+            resyncAgain = true;
+            return;
           }
           if (message.expectedCount !== undefined && unreadCount !== message.expectedCount) {
             refreshUnreadSnapshot();

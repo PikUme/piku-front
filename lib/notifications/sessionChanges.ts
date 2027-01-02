@@ -1,5 +1,6 @@
 // 알림 변경 신호에는 자격을 넣지 않는다. 수신 탭은 원장을 다시 확인한다.
 export const NOTIFICATION_CHANGE_KEY = 'piku-notification-change-v1';
+export const NOTIFICATION_CHANGE_EVENT = 'piku-notification-change';
 
 export interface NotificationCountChange { count?: number; expectedCount?: number; resync?: boolean; changeId?: string }
 
@@ -14,6 +15,8 @@ export const rememberNotificationChange = (id?: string) => {
 };
 
 export const publishNotificationChange = (sessionId: string, change: NotificationCountChange = {}) => {
+  // 같은 탭의 직접 SSE 연결도 대기 중인 초기값을 폐기할 수 있게 알린다.
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(NOTIFICATION_CHANGE_EVENT, { detail: sessionId }));
   try {
     localStorage.setItem(NOTIFICATION_CHANGE_KEY, JSON.stringify({
       sessionId, ...change, nonce: globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`,

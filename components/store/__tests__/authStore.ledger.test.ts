@@ -486,4 +486,39 @@ describe('실제 인증 복구와 공유 원장', () => {
     expect(sent).toEqual(['Bearer token-a']);
   });
 
+
+  it('기존 로그인 본인 조회가 지연돼도 공개 상세와 댓글만 익명으로 조회한다', async () => {
+    const { default: store } = await import('../authStore');
+    store.setState({ authStatus: 'checking', isLoggedIn: false, user: null });
+    localStorage.setItem('am', 'legacy-token');
+    const { default: api } = await import('@/lib/api/api');
+    const { getDiaryById } = await import('@/lib/api/diary');
+    const { getRootComments, getReplies } = await import('@/lib/api/comment');
+    let finish!: () => void;
+    const sent: Array<{ url?: string; authorization: unknown }> = [];
+    const adapter = vi.fn(async config => {
+      sent.push({ url: config.url, authorization: config.headers.Authorization });
+      if (config.url === '/auth/me') await new Promise<void>(resolve => { finish = resolve; });
+      return { config, status: 200, statusText: 'OK', headers: {}, data: { user: { id: 'a',
+        email: 'a@example.test', nickname: 'a', avatar: '' } } };
+    });
+    api.defaults.adapter = adapter;
+    const checking = store.getState().checkAuth();
+    await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
+    await getDiaryById(42);
+    await getRootComments(42, 0, 10);
+    await getReplies(12, 0, 10);
+    expect(sent.slice(1)).toEqual([
+      { url: '/diary/42', authorization: undefined },
+      { url: '/comments', authorization: undefined },
+      { url: '/comments/12/replies', authorization: undefined },
+    ]);
+    await expect(api.get('/diary/42', { notificationDetail: true })).rejects.toMatchObject({ code: 'ERR_CANCELED' });
+    await expect(api.get('/diary/42', { guardFreshAuth: true })).rejects.toMatchObject({ code: 'ERR_CANCELED' });
+    await expect(api.get('/diary/user/a/monthly')).rejects.toMatchObject({ code: 'ERR_CANCELED' });
+    await expect(api.patch('/diary/42', {})).rejects.toMatchObject({ code: 'ERR_CANCELED' });
+    expect(adapter).toHaveBeenCalledTimes(4);
+    finish(); await checking;
+  });
+
 });

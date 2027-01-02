@@ -35,6 +35,7 @@ import useNotificationStore from '@/components/store/notificationStore';
 import SSEInitializer from '../SSEInitializer';
 import { getAuthSession, markSessionLoggingOut, newAuthSession, writeAuthSession } from '@/lib/auth/sessionCoordinator';
 import type { SseWorkerToTabMessage } from '@/lib/sse/sharedWorkerProtocol';
+import { NOTIFICATION_CHANGE_KEY, publishNotificationChange } from '@/lib/notifications/sessionChanges';
 
 const { eventSources, getAccessTokenMock, refreshAccessTokenMock } = vi.hoisted(() => ({
   eventSources: [] as Array<{
@@ -396,6 +397,34 @@ describe('SSEInitializer', async () => {
     });
 
     expect(eventSources).toHaveLength(3);
+  });
+
+  it.each(['initial-local', 'reconnect-storage'] as const)('%s 숫자를 기다리는 중 읽음이 끝나면 이전 초기값을 버린다', async mode => {
+    vi.stubGlobal('SharedWorker', undefined);
+    render(<SSEInitializer />);
+    await act(async () => {});
+    const session = getAuthSession();
+    if (mode === 'reconnect-storage') {
+      await act(async () => {
+        eventSources[0].onmessage?.({ data: '7' });
+        window.dispatchEvent(new CustomEvent('piku-notification-resync', { detail: session.id }));
+      });
+      expect(eventSources).toHaveLength(2);
+    }
+    const old = eventSources.at(-1)!;
+    await act(async () => {
+      useNotificationStore.getState().setUnreadCount(0);
+      if (mode === 'initial-local') publishNotificationChange(session.id, { count: 0, expectedCount: 7 });
+      else window.dispatchEvent(new StorageEvent('storage', { key: NOTIFICATION_CHANGE_KEY,
+        newValue: JSON.stringify({ sessionId: session.id, count: 0, expectedCount: 7 }) }));
+    });
+    expect(old.close).toHaveBeenCalled();
+    const fresh = eventSources.at(-1)!;
+    expect(fresh).not.toBe(old);
+    await act(async () => { old.onmessage?.({ data: '7' }); });
+    expect(useNotificationStore.getState().unreadCount).toBe(0);
+    await act(async () => { fresh.onmessage?.({ data: '0' }); });
+    expect(useNotificationStore.getState().unreadCount).toBe(0);
   });
 
   it('직접 연결은 중복 변경을 무시하고 동시 변경은 서버 초기값으로 다시 맞춘다', async () => {

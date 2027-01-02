@@ -14,10 +14,11 @@ import {
   getAccessToken,
   refreshAccessToken,
 } from '@/lib/auth/tokenManager';
-import { NOTIFICATION_CHANGE_KEY, readNotificationChange, rememberNotificationChange } from '@/lib/notifications/sessionChanges';
+import { NOTIFICATION_CHANGE_KEY, NOTIFICATION_CHANGE_EVENT, readNotificationChange, rememberNotificationChange } from '@/lib/notifications/sessionChanges';
 import { createSseSharedWorkerConnection, publishUnreadCountToSseWorker, requestUnreadSnapshot } from '@/lib/sse/sseSharedWorkerClient';
 import type { SseWorkerToTabMessage } from '@/lib/sse/sharedWorkerProtocol';
 
+const EVENT_SOURCE_CLOSED = 2;
 const INITIAL_RECONNECT_DELAY = 3000;
 const MAX_RECONNECT_DELAY = 30000;
 const MAX_TRANSPORT_ERROR_AUTO_RECONNECTS = 3;
@@ -236,7 +237,7 @@ const SSEInitializer = () => {
       if (!owns() || connectionSession.loggingOut || !connectionSession.token) return;
 
       // 중복 연결 방지
-      if (eventSourceRef.current && eventSourceRef.current.readyState !== EventSource.CLOSED) {
+      if (eventSourceRef.current && eventSourceRef.current.readyState !== EVENT_SOURCE_CLOSED) {
         return;
       }
 
@@ -329,6 +330,17 @@ const SSEInitializer = () => {
       const current = getAuthSession();
       if (current.token) void connect(current.token, current);
     };
+    // 초기 숫자를 기다리는 직접 연결에는 이미 완료된 변경이 반영되지 않았을 수 있다.
+    const resyncInitial = (sessionId?: string) => {
+      if (sessionId !== owner.id || !isFirstMessage || !eventSourceRef.current) return;
+      resync(new CustomEvent('piku-notification-resync', { detail: sessionId }));
+    };
+    const localChange = (event: Event) => resyncInitial((event as CustomEvent<string>).detail);
+    const storageChange = (event: StorageEvent) => {
+      if (event.key === NOTIFICATION_CHANGE_KEY) resyncInitial(readNotificationChange(event.newValue)?.sessionId);
+    };
+    window.addEventListener(NOTIFICATION_CHANGE_EVENT, localChange);
+    window.addEventListener('storage', storageChange);
     window.addEventListener('piku-notification-resync', resync);
     // 초기 연결
     connect(token);
@@ -370,6 +382,8 @@ const SSEInitializer = () => {
         eventSourceRef.current.close();
         eventSourceRef.current = null;
       }
+      window.removeEventListener(NOTIFICATION_CHANGE_EVENT, localChange);
+      window.removeEventListener('storage', storageChange);
       window.removeEventListener('piku-notification-resync', resync);
       window.removeEventListener('pagehide', handlePageHide);
       window.removeEventListener('piku-auth-session', handleSessionChange);

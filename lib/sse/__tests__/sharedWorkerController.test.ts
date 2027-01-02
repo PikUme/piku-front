@@ -288,7 +288,7 @@ it('같은 변경의 중복은 무시하고 서로 다른 동시 변경은 서�
   second.send({ type: 'DISCONNECT', clientId: 'second' });
 });
 
-it('늦은 읽음 결과의 스냅샷 재요청은 한 번만 재연결하고 서버 초기값을 전달한다', () => {
+it('늦은 읽음 결과의 스냅샷 재요청은 연결을 직렬화하고 최신 초기값을 전달한다', () => {
   const sources: Source[] = [];
   const controller = createSseSharedWorkerController({ createEventSource: () => {
     const source = new Source(); sources.push(source); return source;
@@ -301,8 +301,71 @@ it('늦은 읽음 결과의 스냅샷 재요청은 한 번만 재연결하고 �
   port.send({ type: 'REFRESH_UNREAD_COUNT', clientId: 'tab', sessionId: a.id });
   expect(sources).toHaveLength(2);
   sources[1].onmessage?.({ data: '6' });
+  expect(sources).toHaveLength(3);
+  sources[2].onmessage?.({ data: '6' });
   expect(port.postMessage).toHaveBeenLastCalledWith({ type: 'SET_UNREAD_COUNT', count: 6, snapshot: true });
   port.send({ type: 'UNREAD_COUNT_CHANGED', clientId: 'tab', sessionId: a.id, count: 5, expectedCount: 7 });
-  expect(sources).toHaveLength(3);
+  expect(sources).toHaveLength(4);
   port.send({ type: 'DISCONNECT', clientId: 'tab' });
+});
+
+
+it.each(['refresh', 'change'] as const)('재동기화 도중 %s가 오면 오래된 초기값을 버리고 두 포트를 최신값에 맞춘다', async kind => {
+  const sources: Source[] = [];
+  const controller = createSseSharedWorkerController({
+    isSessionCurrent: async () => true,
+    createEventSource: () => { const source = new Source(); sources.push(source); return source; },
+  });
+  const first = new Port(), second = new Port();
+  controller.connectPort(first); controller.connectPort(second);
+  first.send({ type: 'CONNECT', clientId: 'first', session: a, token: a.token!, serverUrl: '/api' });
+  second.send({ type: 'CONNECT', clientId: 'second', session: a, token: a.token!, serverUrl: '/api' });
+  await vi.waitFor(() => expect(second.postMessage).toHaveBeenCalledWith({ type: 'READY' }));
+  sources[0].onmessage?.({ data: '7' });
+  await vi.waitFor(() => expect(second.postMessage).toHaveBeenCalledWith({ type: 'SET_UNREAD_COUNT', count: 7, snapshot: true }));
+  first.send({ type: 'REFRESH_UNREAD_COUNT', clientId: 'first', sessionId: a.id });
+  await vi.waitFor(() => expect(sources).toHaveLength(2));
+  if (kind === 'refresh') {
+    second.send({ type: 'REFRESH_UNREAD_COUNT', clientId: 'second', sessionId: a.id });
+  } else {
+    second.send({ type: 'UNREAD_COUNT_CHANGED', clientId: 'second', sessionId: a.id,
+      expectedCount: 6, count: 0, changeId: 'all' });
+  }
+  await Promise.resolve(); await Promise.resolve();
+  sources[1].onmessage?.({ data: '6' });
+  await vi.waitFor(() => expect(sources).toHaveLength(3));
+  expect(first.postMessage).not.toHaveBeenCalledWith({ type: 'SET_UNREAD_COUNT', count: 6, snapshot: true });
+  expect(second.postMessage).not.toHaveBeenCalledWith({ type: 'SET_UNREAD_COUNT', count: 6, snapshot: true });
+  sources[2].onmessage?.({ data: '0' });
+  await vi.waitFor(() => expect(second.postMessage).toHaveBeenLastCalledWith({ type: 'SET_UNREAD_COUNT', count: 0, snapshot: true }));
+  expect(first.postMessage).toHaveBeenLastCalledWith({ type: 'SET_UNREAD_COUNT', count: 0, snapshot: true });
+  expect(sources.filter(source => source.readyState !== 2)).toHaveLength(1);
+  first.send({ type: 'DISCONNECT', clientId: 'first' });
+  second.send({ type: 'DISCONNECT', clientId: 'second' });
+  expect(sources.filter(source => source.readyState !== 2)).toHaveLength(0);
+});
+
+
+it('첫 숫자 전 읽음 변경도 이전 초기값을 버리고 한 연결로 최신값을 받는다', async () => {
+  const sources: Source[] = [];
+  const controller = createSseSharedWorkerController({
+    isSessionCurrent: async () => true,
+    createEventSource: () => { const source = new Source(); sources.push(source); return source; },
+  });
+  const first = new Port(), second = new Port();
+  controller.connectPort(first); controller.connectPort(second);
+  first.send({ type: 'CONNECT', clientId: 'first', session: a, token: a.token!, serverUrl: '/api' });
+  second.send({ type: 'CONNECT', clientId: 'second', session: a, token: a.token!, serverUrl: '/api' });
+  await vi.waitFor(() => expect(second.postMessage).toHaveBeenCalledWith({ type: 'READY' }));
+  second.send({ type: 'UNREAD_COUNT_CHANGED', clientId: 'second', sessionId: a.id, count: 0, expectedCount: 7 });
+  await Promise.resolve(); await Promise.resolve();
+  sources[0].onmessage?.({ data: '7' });
+  await vi.waitFor(() => expect(sources).toHaveLength(2));
+  expect(first.postMessage).not.toHaveBeenCalledWith({ type: 'SET_UNREAD_COUNT', count: 7, snapshot: true });
+  sources[1].onmessage?.({ data: '0' });
+  await vi.waitFor(() => expect(second.postMessage).toHaveBeenLastCalledWith({ type: 'SET_UNREAD_COUNT', count: 0, snapshot: true }));
+  expect(first.postMessage).toHaveBeenLastCalledWith({ type: 'SET_UNREAD_COUNT', count: 0, snapshot: true });
+  expect(sources.filter(source => source.readyState !== 2)).toHaveLength(1);
+  first.send({ type: 'DISCONNECT', clientId: 'first' });
+  second.send({ type: 'DISCONNECT', clientId: 'second' });
 });

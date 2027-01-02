@@ -225,7 +225,6 @@ api.interceptors.request.use(async config => {
     config.skipAuthRefresh = true;
     return config;
   };
-  if (config.anonymousPublic && publicRequest) return anonymousPublicRequest();
   const endedUncertain = (current: typeof session) => current.uncertain &&
     (current.transitioning || current.failureId || current.verificationPending);
   if ((session.loggingOut || endedUncertain(session)) && publicRequest) return anonymousPublicRequest();
@@ -240,13 +239,15 @@ api.interceptors.request.use(async config => {
     if (session.uncertain || session.transitioning || session.failureId || session.verificationPending)
       throw new axios.CanceledError();
   }
+  if (config.anonymousPublic && publicRequest) return anonymousPublicRequest();
   if (session.token && config.authSession) {
     try { await assertSessionCurrent(session, config.url === '/auth/me' || config.url === '/auth/logout'); }
     catch {
-      // 원장 불일치로 화면이 익명 상태에 수렴한 뒤에는 공개 경로만 익명으로 허용한다.
+      // 기존 로그인 이행 중 원장이 없거나 익명으로 수렴한 경우 공개 경로만 익명으로 허용한다.
       if (publicRequest) {
         const { default: useAuthStore } = await import('@/components/store/authStore');
-        if (useAuthStore.getState().authStatus === 'anonymous') return anonymousPublicRequest();
+        const status = useAuthStore.getState().authStatus;
+        if (status === 'anonymous' || status === 'checking') return anonymousPublicRequest();
       }
       throw new axios.CanceledError();
     }
