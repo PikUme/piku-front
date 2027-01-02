@@ -6,22 +6,30 @@ on:
       - main
       - dev
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout source code
-        uses: actions/checkout@v4
-
-      - name: Set up latest Node.js LTS version
-        uses: actions/setup-node@v4
+        uses: actions/checkout@v7
         with:
-          node-version: 'latest'
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: '.nvmrc'
           cache: 'npm'
 
       - name: Install dependencies
-        run: npm install
+        run: npm ci
+
+      - name: Run unit and component tests
+        run: npm run test:run
 
       - name: Build Next.js application
         run: npm run build
