@@ -50,8 +50,12 @@ const SSEInitializer = () => {
   const [forceDirect, setForceDirect] = useState(false);
 
   useEffect(() => {
+    if (identityVerified) {
+      const current = getAuthSession();
+      if (useNotificationStore.getState().unreadSessionId !== current.id) setUnreadCount(0, current.id);
+    }
     setNotificationVisible(identityVerified);
-  }, [identityVerified, setNotificationVisible]);
+  }, [identityVerified, setNotificationVisible, setUnreadCount]);
 
   useEffect(() => {
     const syncChange = (event: StorageEvent) => {
@@ -64,9 +68,9 @@ const SSEInitializer = () => {
         if (!rememberNotificationChange(change.changeId)) return;
         if (change.resync) { requestUnreadSnapshot(current.id); return; }
         if (typeof change.count !== 'number') return;
-        const count = useNotificationStore.getState().unreadCount;
-        if (count !== change.expectedCount) { requestUnreadSnapshot(current.id); return; }
-        setUnreadCount(change.count);
+        const { unreadCount: count, unreadSessionId } = useNotificationStore.getState();
+        if (unreadSessionId !== current.id || count !== change.expectedCount) { requestUnreadSnapshot(current.id); return; }
+        setUnreadCount(change.count, current.id);
         publishUnreadCountToSseWorker(change.count, current.id, change.expectedCount, change.changeId);
       }).catch(() => {});
     };
@@ -86,20 +90,27 @@ const SSEInitializer = () => {
       const old = JSON.parse(previous) as unknown[];
       const current = JSON.parse(next) as unknown[];
       previous = next;
-      if (old[0] !== current[0] || old[1] !== current[1] || current[2] || current[3] || current[4]) setUnreadCount(0);
+      const sessionId = getAuthSession().id;
+      // 늦은 storage 이벤트가 이미 받은 새 로그인 배지를 지우지 않는다.
+      if (current[2] || current[3] || current[4] ||
+          ((old[0] !== current[0] || old[1] !== current[1]) &&
+           useNotificationStore.getState().unreadSessionId !== sessionId)) setUnreadCount(0, sessionId);
       setForceDirect(false);
       setEpoch(n => n + 1);
     };
+    const visibility = () => { if (document.visibilityState === 'visible') sync(); };
     const restore = (event: PageTransitionEvent) => {
-      if (event.persisted) { setUnreadCount(0); setForceDirect(false); setEpoch(n => n + 1); }
+      if (event.persisted) { sync(); setForceDirect(false); setEpoch(n => n + 1); }
     };
     window.addEventListener('piku-auth-session', sync);
     window.addEventListener('storage', sync);
     window.addEventListener('pageshow', restore);
+    document.addEventListener('visibilitychange', visibility);
     return () => {
       window.removeEventListener('piku-auth-session', sync);
       window.removeEventListener('storage', sync);
       window.removeEventListener('pageshow', restore);
+      document.removeEventListener('visibilitychange', visibility);
     };
   }, [setUnreadCount]);
 
@@ -144,19 +155,25 @@ const SSEInitializer = () => {
         (!current.userId || current.userId === user?.id) &&
         !!current.token && !current.loggingOut && !current.uncertain;
     };
+    const ownsCredential = () => {
+      const current = getAuthSession();
+      return owns() && current.id === owner.id && current.userId === owner.userId &&
+        current.revision === owner.revision && current.token === owner.token;
+    };
     let workerMessages = Promise.resolve();
     const handleWorkerMessage = (message: SseWorkerToTabMessage) => {
-      if (!owns()) return;
+      const numeric = message.type === 'SET_UNREAD_COUNT' || message.type === 'INCREMENT_UNREAD_COUNT';
+      if (!owns() || (numeric && !ownsCredential())) return;
       workerMessages = workerMessages.then(async () => {
-        await assertNotificationSession(getAuthSession(), user!.id);
-        if (!owns()) return;
+        await assertNotificationSession(numeric ? owner : getAuthSession(), user!.id);
+        if (!owns() || (numeric && !ownsCredential())) return;
       switch (message.type) {
         case 'READY':
           break;
         case 'SET_UNREAD_COUNT':
           if (message.changeId && !rememberNotificationChange(message.changeId)) break;
-          if (message.snapshot) setUnreadSnapshot(message.count);
-          else setUnreadCount(message.count);
+          if (message.snapshot) setUnreadSnapshot(message.count, owner.id);
+          else setUnreadCount(message.count, owner.id);
           break;
         case 'INCREMENT_UNREAD_COUNT':
           incrementUnreadCount();
@@ -183,12 +200,12 @@ const SSEInitializer = () => {
       }).catch(() => {});
     };
 
-    const token = getAccessToken();
-    if (!token || !owns()) return;
+    const token = owner.token;
+    if (!token || !ownsCredential()) return;
 
     sharedWorkerConnection = forceDirect || !hasSharedSessionLedger() ? null : createSseSharedWorkerConnection({
       token,
-      session: getAuthSession(),
+      session: owner,
       serverUrl: getServerURL(),
       onMessage: handleWorkerMessage,
       onFailure: () => { if (isMounted) setForceDirect(true); },
@@ -272,7 +289,7 @@ const SSEInitializer = () => {
           if (isFirstMessage) {
             const count = parseInt(event.data, 10);
             if (Number.isSafeInteger(count) && count >= 0 && /^\d+$/.test(event.data)) {
-              setUnreadSnapshot(count);
+              setUnreadSnapshot(count, connectionSession.id);
               isFirstMessage = false;
             }
           } else {
