@@ -70,7 +70,6 @@ test('mock API로 이메일 인증 후 가입하고 토큰을 가입 요청에�
   await expect(page.getByRole('button', { name: '중복확인' })).toHaveCount(0);
   await page.getByLabel('모두 동의').check();
   await page.getByAltText('캐릭터 여우').click();
-  await page.getByRole('button', { name: '중복확인' }).click();
   await expect(page.getByText(/브라우저테스터 예약 중|예약은 선택사항입니다/)).toHaveCount(0);
   await expect(page.getByRole('button', { name: '중복확인' })).toHaveCount(0);
   await page.getByRole('button', { name: '회원 가입' }).click();
@@ -133,6 +132,8 @@ test('같은 가입 탭 새로고침을 반복해도 기존 토큰과 서버 만
   await page.getByPlaceholder('비밀번호를 입력해주세요').fill('password1!');
   await page.getByPlaceholder('비밀번호를 다시 입력해주세요').fill('password1!');
   await page.getByPlaceholder('닉네임을 입력해주세요').fill('브라우저테스터');
+  await page.getByRole('button', { name: '중복확인' }).click();
+  await expect(page.getByRole('button', { name: '중복확인' })).toHaveCount(0);
   await page.getByLabel('모두 동의').check();
   await page.getByAltText('캐릭터 여우').click();
   await page.getByRole('button', { name: '회원 가입' }).click();
