@@ -93,7 +93,7 @@ const SignupClient = () => {
     character: '',
     verificationCode: '',
   });
-  const [errors, setErrors] = useState({ email: '', password: '', passwordConfirm: '', terms: '', privacy: '' });
+  const [errors, setErrors] = useState({ email: '', terms: '', privacy: '' });
   const [emailDomains, setEmailDomains] = useState<string[]>([]);
   const [isHydrated, setIsHydrated] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);

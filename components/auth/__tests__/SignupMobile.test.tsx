@@ -697,4 +697,38 @@ it('약관 오류 복귀 후 닫기는 한 번에 이전 단계로 이동한다'
   await screen.findByLabelText('닉네임');
 });
 
+
+  it('토큰 오류 자동 복귀 후 브라우저 이력 이동이 인증 안내를 지우지 않는다', async () => {
+    await act(async () => render(<SignupClient />));
+    await toCharacter();
+    post.mockRejectedValueOnce({ response: { status: 400, data: {
+      type: 'https://api.pikume.com/problems/email-verification/verification-invalid',
+      title: '인증 오류', status: 400, detail: '이메일 인증을 다시 완료해주세요.',
+      instance: '/api/auth/signup', code: 'VERIFICATION_INVALID',
+    } } });
+    await click('가입하기');
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 80)); });
+    expect(screen.getByLabelText('이메일', { exact: true })).toBeInTheDocument();
+    expect(screen.getByText('이메일 인증을 다시 완료해주세요.')).toBeInTheDocument();
+  });
+
+  it.each(['agreements', 'nickname'] as const)('화면 전환 후 %s 오류에서 한 번의 뒤로가기로 이전 단계에 복귀한다', async field => {
+    const view = render(<SignupClient />);
+    await toCharacter();
+    media.desktop = true;
+    await act(async () => view.rerender(<SignupClient />));
+    media.desktop = false;
+    await act(async () => view.rerender(<SignupClient />));
+    post.mockRejectedValueOnce({ response: { status: field === 'agreements' ? 400 : 409, data: {
+      type: 'about:blank', title: '입력 오류', status: field === 'agreements' ? 400 : 409,
+      detail: '다시 확인해 주세요.', instance: '/api/auth/signup',
+      ...(field === 'agreements' ? { fieldErrors: { 'agreements.terms': '동의를 확인해 주세요.' } }
+        : { code: 'NICKNAME_RESERVATION_REQUIRED' }),
+    } } });
+    await click('가입하기');
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 80)); });
+    await click(field === 'agreements' ? '약관 닫기' : '뒤로 가기');
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 80)); });
+    expect(screen.getByLabelText(field === 'agreements' ? '닉네임' : '비밀번호', { exact: true })).toBeInTheDocument();
+  });
 });

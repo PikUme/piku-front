@@ -66,6 +66,8 @@ test('mock API로 이메일 인증 후 가입하고 토큰을 가입 요청에�
   await page.getByPlaceholder('비밀번호를 입력해주세요').fill('password1!');
   await page.getByPlaceholder('비밀번호를 다시 입력해주세요').fill('password1!');
   await page.getByPlaceholder('닉네임을 입력해주세요').fill('브라우저테스터');
+  await page.getByRole('button', { name: '중복확인' }).click();
+  await expect(page.getByRole('button', { name: '중복확인' })).toHaveCount(0);
   await page.getByLabel('모두 동의').check();
   await page.getByAltText('캐릭터 여우').click();
   await page.getByRole('button', { name: '중복확인' }).click();
@@ -149,12 +151,12 @@ test('모바일 가입 탭 새로고침 뒤에도 기존 인증을 사용한다'
   await email.fill('signup@example.test');
   await page.getByRole('button', { name: '인증번호 받기' }).click();
   await page.getByLabel('인증번호').fill('123456');
-  await expect(page.getByLabel('비밀번호')).toBeVisible();
+  await expect(page.getByLabel('비밀번호', { exact: true })).toBeVisible();
   const snapshot = await page.evaluate(key => sessionStorage.getItem(key), verificationSnapshotKey);
   await page.reload();
-  await expect(page.getByLabel('비밀번호')).toBeVisible();
+  await expect(page.getByLabel('비밀번호', { exact: true })).toBeVisible();
   expect(await page.evaluate(key => sessionStorage.getItem(key), verificationSnapshotKey)).toBe(snapshot);
-  await page.getByLabel('비밀번호').fill('password1!');
+  await page.getByLabel('비밀번호', { exact: true }).fill('password1!');
   await page.getByRole('button', { name: '다음' }).click();
   await page.getByLabel('닉네임').fill('브라우저테스터');
   await page.getByRole('button', { name: '중복 확인' }).click();
@@ -269,7 +271,7 @@ test('모바일 예약 503은 재확인 전 가입을 막는다', async ({ page 
   await page.getByLabel('이메일').fill('signup@example.test');
   await page.getByRole('button', { name: '인증번호 받기' }).click();
   await page.getByLabel('인증번호').fill('123456');
-  await page.getByLabel('비밀번호').fill('password1!');
+  await page.getByLabel('비밀번호', { exact: true }).fill('password1!');
   await page.getByRole('button', { name: '다음' }).click();
   await page.getByLabel('닉네임').fill('브라우저테스터');
   await page.getByRole('button', { name: '중복 확인' }).click();
@@ -287,7 +289,7 @@ test('모바일 내부 단계 이동은 인증 상태를 유지한다', async ({
   await page.getByLabel('이메일').fill('signup@example.test');
   await page.getByRole('button', { name: '인증번호 받기' }).click();
   await page.getByLabel('인증번호').fill('123456');
-  await expect(page.getByLabel('비밀번호')).toBeVisible();
+  await expect(page.getByLabel('비밀번호', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: '뒤로 가기' }).click();
   await expect(page.getByLabel('이메일')).toHaveValue('signup@example.test');
   await expect(page.getByRole('button', { name: '다음' })).toBeEnabled();

@@ -16,7 +16,7 @@ import { characterName } from '@/lib/utils/characterName';
 type Step = 'email' | 'code' | 'password' | 'nickname' | 'agreements' | 'character';
 type AnswerStep = Exclude<Step, 'code' | 'character'>;
 type EditingState = { target: AnswerStep; returnStep: Step; completed: AnswerStep[]; value: string; agreements: AuthFormProps['agreements'] };
-export type MobileProgress = { step: Step; completed: AnswerStep[]; editing?: EditingState | null };
+export type MobileProgress = { step: Step; completed: AnswerStep[]; editing?: EditingState | null; historySteps?: Step[]; historyIndex?: number };
 const order: Step[] = ['email', 'code', 'password', 'nickname', 'agreements', 'character'];
 const answerOrder: AnswerStep[] = ['email', 'password', 'nickname', 'agreements'];
 const labels: Record<AnswerStep, string> = {
@@ -168,8 +168,8 @@ function MobileView({
   const flowId = useRef<string | null>(null);
   const restoringSnapshot = useRef(!isEmailVerified && !initialEmailDraft && !resumeProgress);
   const editing = useRef<EditingState | null>(resumeProgress?.editing ?? null);
-  const historySteps = useRef<Step[]>([step]);
-  const historyIndex = useRef(0);
+  const historySteps = useRef<Step[]>(resumeProgress?.historySteps ?? [step]);
+  const historyIndex = useRef(resumeProgress?.historyIndex ?? 0);
   const recovering = useRef(false);
   const stepRef = useRef(step);
   stepRef.current = step;
@@ -178,7 +178,7 @@ function MobileView({
     const existing = window.history.state?.pikumeSignupFlow as string | undefined;
     const id = existing || window.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`;
     flowId.current = id;
-    window.history.replaceState({ ...window.history.state, pikumeSignupFlow: id, pikumeSignupIndex: 0 }, '', window.location.href);
+    window.history.replaceState({ ...window.history.state, pikumeSignupFlow: id, pikumeSignupIndex: historyIndex.current }, '', window.location.href);
   }, []);
 
   const navigate = (target: Step, replace = false, preserveMessage = false) => {
@@ -233,6 +233,7 @@ function MobileView({
     const onPop = (event: PopStateEvent) => {
       const index = event.state?.pikumeSignupIndex;
       if (Number.isInteger(index) && index >= 0) historyIndex.current = index;
+      const automaticRecovery = recovering.current;
       recovering.current = false;
       if (isSubmitting || isReservingNickname) {
         window.history.pushState({ ...event.state, pikumeSignupFlow: flowId.current, pikumeSignupStep: stepRef.current }, '', window.location.href);
@@ -246,13 +247,15 @@ function MobileView({
       setStep(destination);
       setLocalError('');
       setShowPassword(false);
-      onClearMessage();
+      if (!automaticRecovery) onClearMessage();
+      onProgress({ step: destination, completed, editing: editing.current,
+        historySteps: historySteps.current, historyIndex: historyIndex.current });
     };
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
   }, [isEmailVerified, isSubmitting, isReservingNickname, onClearMessage, values, mobilePasswordError, agreements, isReservationUncertain, nicknameReservationError, isVerificationSent]);
 
-  useEffect(() => { onProgress({ step, completed, editing: editing.current }); }, [step, completed, onProgress]);
+  useEffect(() => { onProgress({ step, completed, editing: editing.current, historySteps: historySteps.current, historyIndex: historyIndex.current }); }, [step, completed, onProgress]);
 
   useEffect(() => {
     const viewport = window.visualViewport;

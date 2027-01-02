@@ -419,12 +419,12 @@ describe('기존 회원가입 이메일 인증', () => {
     route.pathname = '/';
     await act(async () => view.rerender(<SignupClient />));
     await act(async () => resolveSignup({
-      status: 201, headers: { authorization: 'Bearer late-token' },
+      status: 201, headers: { 'content-type': 'application/json', authorization: 'Bearer late-token' },
       data: { message: '회원가입 성공', user: { id: '1', nickname: '테스터', avatarUrl: '/cat.png' } },
     }));
 
     expect(push).not.toHaveBeenCalled();
-    expect(screen.queryByText('회원가입 성공')).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: '가입이 완료됐어요' })).not.toBeInTheDocument();
     expect(localStorage.getItem(AUTH_TOKEN_KEY)).toBeNull();
     expect(useAuthStore.getState().isLoggedIn).toBe(false);
   });
