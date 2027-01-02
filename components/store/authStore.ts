@@ -17,6 +17,7 @@ interface AuthState {
 
 let authCheckPromise: Promise<void> | null = null;
 let verifiedAuthStamp: string | null = null;
+let verifiedLogin: AuthSession | null = null;
 const sameCredential = (a: AuthSession, b: AuthSession) => sameSession(a, b) &&
   a.revision === b.revision && a.token === b.token && a.userId === b.userId &&
   !!a.loggingOut === !!b.loggingOut && !!a.uncertain === !!b.uncertain &&
@@ -25,6 +26,10 @@ const sameCredential = (a: AuthSession, b: AuthSession) => sameSession(a, b) &&
 const authStamp = (session: AuthSession, userId: string) =>
   JSON.stringify([session.id, session.revision, session.userId, userId, !!session.loggingOut,
     !!session.uncertain, !!session.transitioning, session.failureId, !!session.verificationPending]);
+const rememberVerifiedLogin = (session: AuthSession, userId: string) => {
+  verifiedAuthStamp = authStamp(session, userId);
+  verifiedLogin = session;
+};
 let authCheckSession: AuthSession | null = null;
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
 let skipAuthPersistence = false;
@@ -44,7 +49,8 @@ const useAuthStore = create<AuthState>()(
 
       login: (user) => {
         const session = getAuthSession();
-        verifiedAuthStamp = session.userId === user.id ? authStamp(session, user.id) : null;
+        if (session.userId === user.id) rememberVerifiedLogin(session, user.id);
+        else { verifiedAuthStamp = null; verifiedLogin = null; }
         set({
           authStatus: 'authenticated',
           isLoggedIn: true,
@@ -53,6 +59,7 @@ const useAuthStore = create<AuthState>()(
       },
       logout: () => {
         verifiedAuthStamp = null;
+        verifiedLogin = null;
         set({ authStatus: 'anonymous', isLoggedIn: false, user: null });
         if (typeof window !== 'undefined') {
           localStorage.removeItem(AUTH_TOKEN_KEY);
@@ -111,14 +118,20 @@ const useAuthStore = create<AuthState>()(
           const user = get().user;
           if (token && user && (!session.userId || session.userId === user.id)) {
             if (get().authStatus === 'authenticated' && get().isLoggedIn &&
-                verifiedAuthStamp === authStamp(session, user.id)) return;
-            if (get().authStatus !== 'checking' || get().isLoggedIn) setChecking(user);
+                verifiedAuthStamp === authStamp(session, user.id) && verifiedLogin &&
+                sameCredential(verifiedLogin, session)) return;
+            // 같은 로그인에서 정상 갱신된 자격은 원장을 확인하는 동안 화면 상태를 유지한다.
+            // 다른 로그인이나 로그아웃 전환은 기존처럼 보호 화면을 먼저 닫는다.
+            const sameVerifiedLogin = get().authStatus === 'authenticated' && get().isLoggedIn &&
+              verifiedLogin && verifiedLogin.userId === user.id && session.userId === user.id &&
+              sameSession(verifiedLogin, session) && !session.loggingOut;
+            if (!sameVerifiedLogin && (get().authStatus !== 'checking' || get().isLoggedIn)) setChecking(user);
             try {
               const { verifyNotificationSession } = await import('@/lib/auth/sessionLedger');
               const verified = await verifyNotificationSession(session, user.id);
               const latest = getAuthSession();
-              if (!sameSession(verified, latest) || latest.loggingOut) return get().checkAuth();
-              verifiedAuthStamp = authStamp(latest, user.id);
+              if (!sameCredential(verified, latest) || latest.loggingOut) return get().checkAuth();
+              rememberVerifiedLogin(latest, user.id);
               if (get().authStatus !== 'authenticated' || !get().isLoggedIn || get().user?.id !== user.id)
                 set({ authStatus: 'authenticated', isLoggedIn: true, user: normalizeUser(user) });
             } catch (error) {
@@ -185,7 +198,7 @@ const useAuthStore = create<AuthState>()(
                   checkLatest = true;
                   return;
                 }
-                verifiedAuthStamp = authStamp(getAuthSession(), currentUser.id);
+                rememberVerifiedLogin(getAuthSession(), currentUser.id);
                 set({ authStatus: 'authenticated', isLoggedIn: true, user: normalizeUser(currentUser) });
               } else {
                 const current = getAuthSession();

@@ -64,6 +64,52 @@ describe('실제 인증 복구와 공유 원장', () => {
     vi.restoreAllMocks(); vi.unstubAllGlobals(); localStorage.clear(); vi.useRealTimers();
   });
 
+  it('정상 갱신 뒤 같은 로그인 프로필 이벤트는 편집 화면을 다시 마운트하지 않는다', async () => {
+    const ledger = await import('@/lib/auth/sessionLedger');
+    const a = newAuthSession('token-a', 'a');
+    const user = { id: 'a', email: 'a@example.test', nickname: 'a', avatar: '' };
+    writeAuthSession(a); await ledger.commitAuthSession(a, a, true);
+    localStorage.setItem('auth-storage', JSON.stringify({ state: { isLoggedIn: true, user }, version: 0 }));
+    const { default: store } = await import('@/components/store/authStore');
+    store.getState().login(user);
+    await store.getState().checkAuth();
+    const router = { replace: vi.fn(), back: vi.fn() };
+    vi.doMock('next/navigation', () => ({ useRouter: () => router }));
+    vi.doMock('next/image', () => ({ default: () => null }));
+    vi.doMock('@/lib/api/diary', () => ({ getDiaryById: vi.fn().mockResolvedValue({
+      diaryId: 1, content: '원래 일기', status: 'PUBLIC', imgUrls: [], userId: 'a', isOwner: true,
+      date: '2026-04-05', createdAt: '', updatedAt: '', comments: [],
+    }), updateDiary: vi.fn() }));
+    const React = await import('react');
+    const { render, screen, fireEvent, act, cleanup } = await import('@testing-library/react');
+    const { default: Provider } = await import('@/providers/ReactQueryProvider');
+    const { default: RequireAuth } = await import('@/components/auth/RequireAuth');
+    const { default: DiaryEditForm } = await import('@/components/diary/DiaryEditForm');
+    const { refreshAccessToken } = await import('@/lib/auth/tokenManager');
+    const { default: currentAxios } = await import('axios');
+    vi.spyOn(currentAxios, 'post').mockResolvedValue({ headers: { authorization: 'Bearer renewed-a' } });
+    vi.spyOn(currentAxios, 'get').mockResolvedValue({ status: 200, data: { user: { id: 'a' } } });
+    try {
+      render(React.createElement(Provider, null, React.createElement(RequireAuth, null,
+        React.createElement(DiaryEditForm, { diaryId: 1 }))));
+      const input = await screen.findByLabelText('일기 내용');
+      fireEvent.change(input, { target: { value: '작성 중인 내용' } });
+      await act(async () => { await refreshAccessToken(a); });
+      const updated = { state: { isLoggedIn: true, user: { ...user, nickname: '새 이름' } }, version: 0 };
+      localStorage.setItem('auth-storage', JSON.stringify(updated));
+      await act(async () => {
+        window.dispatchEvent(new StorageEvent('storage', { key: 'auth-storage', newValue: JSON.stringify(updated) }));
+        await store.getState().checkAuth();
+      });
+      expect(screen.getByLabelText('일기 내용')).toBe(input);
+      expect((input as HTMLTextAreaElement).value).toBe('작성 중인 내용');
+      expect(store.getState()).toMatchObject({ authStatus: 'authenticated', isLoggedIn: true, user: { id: 'a', nickname: '새 이름' } });
+      expect(router.replace).not.toHaveBeenCalled();
+    } finally {
+      cleanup(); vi.doUnmock('next/navigation'); vi.doUnmock('next/image'); vi.doUnmock('@/lib/api/diary');
+    }
+  });
+
   it('공유 원장 장애 뒤 다른 탭 자격 이벤트는 확인 화면에 고정되거나 채택되지 않는다', async () => {
     const ledger = await import('@/lib/auth/sessionLedger');
     const a = newAuthSession('token-a', 'a');
