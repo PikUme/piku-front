@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { PrivacyStatus } from '@/types/diary';
 import {
   createDiaryShareUrl,
@@ -59,7 +59,7 @@ export const useDiaryShare = (diaryId: number, status: PrivacyStatus) => {
     };
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     requestRef.current += 1;
     dismissedRequestRef.current = null;
     lockRef.current = false;
