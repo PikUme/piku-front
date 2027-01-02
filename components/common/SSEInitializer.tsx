@@ -142,9 +142,11 @@ const SSEInitializer = () => {
         (!current.userId || current.userId === user?.id) &&
         !!current.token && !current.loggingOut && !current.uncertain;
     };
+    let workerMessages = Promise.resolve();
     const handleWorkerMessage = (message: SseWorkerToTabMessage) => {
       if (!owns()) return;
-      void assertNotificationSession(getAuthSession(), user!.id).then(() => {
+      workerMessages = workerMessages.then(async () => {
+        await assertNotificationSession(getAuthSession(), user!.id);
         if (!owns()) return;
       switch (message.type) {
         case 'READY':
@@ -253,18 +255,21 @@ const SSEInitializer = () => {
       };
 
       const source = eventSourceRef.current;
-      eventSourceRef.current.onmessage = async (event: any) => {
-        try { await assertNotificationSession(getAuthSession(), user!.id); } catch { return; }
-        if (eventSourceRef.current !== source || !owns()) return;
-        if (isFirstMessage) {
-          const count = parseInt(event.data, 10);
-          if (Number.isSafeInteger(count) && count >= 0 && /^\d+$/.test(event.data)) {
-            setUnreadSnapshot(count);
-            isFirstMessage = false;
+      let directMessages = Promise.resolve();
+      eventSourceRef.current.onmessage = (event: { data: string }) => {
+        directMessages = directMessages.then(async () => {
+          await assertNotificationSession(getAuthSession(), user!.id);
+          if (eventSourceRef.current !== source || !owns()) return;
+          if (isFirstMessage) {
+            const count = parseInt(event.data, 10);
+            if (Number.isSafeInteger(count) && count >= 0 && /^\d+$/.test(event.data)) {
+              setUnreadSnapshot(count);
+              isFirstMessage = false;
+            }
+          } else {
+            incrementUnreadCount();
           }
-        } else {
-          incrementUnreadCount();
-        }
+        }).catch(() => {});
       };
 
       eventSourceRef.current.onerror = async (event: unknown) => {

@@ -156,6 +156,30 @@ describe('SSEInitializer', async () => {
     expect(sharedWorkerPorts).toHaveLength(1);
   });
 
+  it.each(['worker', 'direct'] as const)('%s의 지연된 원장 확인에도 초기 배지와 증가 순서를 유지한다', async mode => {
+    vi.stubGlobal('SharedWorker', mode === 'worker' ? MockSharedWorker : undefined);
+    render(<SSEInitializer />);
+    await act(async () => {});
+    const ledger = await import('@/lib/auth/sessionLedger');
+    let finish!: () => void;
+    const guard = vi.spyOn(ledger, 'assertNotificationSession')
+      .mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }));
+    await act(async () => {
+      if (mode === 'worker') {
+        sharedWorkerPorts[0].receive({ type: 'READY' });
+        sharedWorkerPorts[0].receive({ type: 'SET_UNREAD_COUNT', count: 7, snapshot: true });
+        sharedWorkerPorts[0].receive({ type: 'SET_UNREAD_COUNT', count: 8 });
+      } else {
+        eventSources[0].onmessage?.({ data: '7' });
+        eventSources[0].onmessage?.({ data: 'new' });
+      }
+    });
+    expect(useNotificationStore.getState().unreadCount).toBe(0);
+    await act(async () => { finish(); });
+    expect(useNotificationStore.getState().unreadCount).toBe(8);
+    guard.mockRestore();
+  });
+
   it('만료된 포트는 직접 연결로 전환하지 않고 새 워커 포트에 연결한다', async () => {
     vi.stubGlobal('SharedWorker', MockSharedWorker);
     render(<SSEInitializer />);
