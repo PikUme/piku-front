@@ -16,6 +16,8 @@
 
 Playwright의 개발 서버 접속 주소와 일기 공유 기준 주소는 `http://localhost:3000`으로 통일한다.
 
+main·dev 대상 PR은 의존성을 `npm ci`로 설치하고 전체 Vitest를 통과한 뒤 Next.js를 빌드한다. dev push는 해당 커밋의 전체 Vitest가 성공한 경우에만 개인 저장소의 dev로 동기화한다. 실패·취소·건너뛰기는 동기화를 차단하며, 동기화는 검증한 커밋만 일반 push한다.
+
 ## 변경 유형별 최소 검증
 
 ### API 계약 변경

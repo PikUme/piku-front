@@ -4,6 +4,8 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { useSearchParams } from 'next/navigation';
 import FriendList from './FriendList';
 import FriendRequestList from './FriendRequestList';
+import FriendListSkeleton from './FriendListSkeleton';
+import { useDelayedLoading } from '@/hooks/useDelayedLoading';
 import {
   getFriendRequests,
   acceptFriendRequest,
@@ -24,6 +26,8 @@ const FriendsClient = () => {
   const [requests, setRequests] = useState<FriendRequest[]>([]);
   const [requestsHasMore, setRequestsHasMore] = useState(true);
   const [requestsLoading, setRequestsLoading] = useState(true);
+  const [requestsLoaded, setRequestsLoaded] = useState(false);
+  const isSkeletonVisible = useDelayedLoading(requestsLoading);
   const [requestsError, setRequestsError] = useState<string | null>(null);
   const [totalRequests, setTotalRequests] = useState(0);
   const observer = useRef<IntersectionObserver | null>(null);
@@ -56,6 +60,7 @@ const FriendsClient = () => {
         });
         return [...prev, ...newRequests];
       });
+      setRequestsLoaded(true);
       state.hasMore = data.hasNext;
       state.page = page + 1;
       setRequestsHasMore(data.hasNext);
@@ -159,24 +164,29 @@ const FriendsClient = () => {
         <div>
           {activeTab === 'friends' ? (
             <FriendList />
-          ) : requests.length === 0 && (requestsLoading || requestsError) ? null : (
-            <FriendRequestList
-              requests={requests}
-              onAccept={handleAccept}
-              onReject={handleReject}
-              lastRequestElementRef={lastRequestElementRef}
-            />
-          )}
-          {requestsError && (
-            <div className="py-4 text-center" role="alert">
-              <p>{requestsError}</p>
-              <button
-                onClick={() => void loadMoreRequests()}
-                className="mt-2 underline cursor-pointer"
-              >
-                다시 시도
-              </button>
-            </div>
+          ) : (
+            <>
+              {requestsLoaded && (requests.length > 0 || (!requestsLoading && !requestsError)) && (
+                <FriendRequestList
+                  requests={requests}
+                  onAccept={handleAccept}
+                  onReject={handleReject}
+                  lastRequestElementRef={lastRequestElementRef}
+                />
+              )}
+              {isSkeletonVisible && <FriendListSkeleton count={requestsLoaded ? 1 : 5} variant="requests" />}
+              {requestsError && (
+                <div className="py-4 text-center" role="alert">
+                  <p>{requestsError}</p>
+                  <button
+                    onClick={() => void loadMoreRequests()}
+                    className="mt-2 underline cursor-pointer"
+                  >
+                    다시 시도
+                  </button>
+                </div>
+              )}
+            </>
           )}
         </div>
       </div>
