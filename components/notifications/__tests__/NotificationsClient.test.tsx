@@ -115,6 +115,7 @@ vi.mock('@/lib/sse/sseSharedWorkerClient', () => ({
 vi.mock('../../store/notificationStore', () => {
   const useNotificationStore = () => ({
     unreadCount: mockUnreadCountState.value,
+    snapshotVersion: mockUnreadCountState.version,
     setUnreadCount: mockSetUnreadCount,
     decrementUnreadCount: mockDecrementUnreadCount,
   });
@@ -296,7 +297,7 @@ describe('NotificationsClient', () => {
     expect(mockPublishUnreadCountToSseWorker).toHaveBeenCalledWith(0, expect.any(String), expect.any(Number), expect.any(String));
   });
 
-  it('읽음 처리 성공 시 렌더 시점이 아니라 현재 store의 unread count를 전파한다', async () => {
+  it('목록 이후 배지가 달라졌으면 읽음 성공 뒤 서버 수를 다시 확인한다', async () => {
     mockGetNotifications.mockResolvedValue(
       makePage([makeNotification({ message: 'current count matters' })]),
     );
@@ -313,7 +314,8 @@ describe('NotificationsClient', () => {
     await waitFor(() => {
       expect(mockMarkNotificationAsRead).toHaveBeenCalledWith(1);
     });
-    expect(mockPublishUnreadCountToSseWorker).toHaveBeenCalledWith(0, expect.any(String), expect.any(Number), expect.any(String));
+    await waitFor(() => expect(mockRequestUnreadSnapshot).toHaveBeenCalledTimes(1));
+    expect(mockPublishUnreadCountToSseWorker).not.toHaveBeenCalled();
   });
 
   it('COMMENT 알림 클릭 시 페이지 이동 대신 일기 모달을 연다', async () => {
@@ -618,6 +620,44 @@ describe('NotificationsClient', () => {
     await waitFor(() => {
       expect(screen.queryByTestId('diary-detail-modal')).not.toBeInTheDocument();
     });
+  });
+
+  it('배지 변경에 따른 목록 재조회 실패는 같은 배지로 반복하지 않는다', async () => {
+    mockUnreadCountState.value = 11;
+    mockGetNotifications.mockResolvedValueOnce(makePage([makeNotification({ message: 'stale row' })]));
+    const view = renderClient();
+    try {
+      await within(view.container).findByText('stale row');
+      mockGetNotifications.mockRejectedValueOnce(new Error('network'));
+      mockUnreadCountState.value = 10;
+      mockUnreadCountState.version++;
+      view.rerender(<QueryClientProvider client={view.queryClient}><NotificationsClient /></QueryClientProvider>);
+      await waitFor(() => expect(mockGetNotifications).toHaveBeenCalledTimes(2));
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+      expect(mockGetNotifications).toHaveBeenCalledTimes(2);
+    } finally { view.unmount(); view.queryClient.clear(); }
+  });
+
+  it.each(['read', 'delete'] as const)('배지가 목록보다 먼저 갱신되면 지연된 행 %s 후 서버 수를 확인한다', async action => {
+    mockUnreadCountState.value = 11;
+    const stale = makePage([makeNotification({ id: 1, message: 'stale row' })]);
+    mockGetNotifications.mockResolvedValueOnce(stale);
+    const view = renderClient();
+    let finishList!: (page: Page<Notification>) => void;
+    try {
+      const row = await within(view.container).findByText('stale row');
+      mockGetNotifications.mockReturnValueOnce(new Promise(resolve => { finishList = resolve; }));
+      mockUnreadCountState.value = 10;
+      mockUnreadCountState.version++;
+      view.rerender(<QueryClientProvider client={view.queryClient}><NotificationsClient /></QueryClientProvider>);
+      await waitFor(() => expect(mockGetNotifications).toHaveBeenCalledTimes(2));
+      if (action === 'read') fireEvent.click(row);
+      else fireEvent.click(row.closest('div.flex.items-center.justify-between')!.querySelector('button')!);
+      await waitFor(() => expect(mockRequestUnreadSnapshot).toHaveBeenCalledTimes(1));
+      expect(mockDecrementUnreadCount).not.toHaveBeenCalled();
+      expect(mockPublishUnreadCountToSseWorker).not.toHaveBeenCalled();
+      await act(async () => { finishList(makePage([makeNotification({ id: 1, isRead: true, message: 'stale row' })])); });
+    } finally { view.unmount(); view.queryClient.clear(); }
   });
 
   it.each(['read', 'delete'] as const)('다른 행 삭제 뒤 지연 실패한 행의 %s 잠금을 해제한다', async retry => {

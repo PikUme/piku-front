@@ -20,8 +20,13 @@ import { useDelayedLoading } from '@/hooks/useDelayedLoading';
 import FeedSortSubHeader from './FeedSortSubHeader';
 import FeedSkeleton from './FeedSkeleton';
 import { isAnonymousDiaryIdentity } from '@/lib/utils/privacy';
+import { usePublicContentIdentity } from '@/hooks/usePublicContentIdentity';
 
 const FeedClient = () => {
+  const contentIdentity = usePublicContentIdentity();
+  const fetchFeed = useCallback((cursor: string | null, sort: FeedSortMode) =>
+    contentIdentity === 'anonymous-fallback' ? getFeedCursor(cursor, 20, sort, true) : getFeedCursor(cursor, 20, sort),
+  [contentIdentity]);
   const [feed, setFeed] = useState<FeedDiary[]>([]);
   const feedLengthRef = useRef(0);
   feedLengthRef.current = feed.length;
@@ -34,6 +39,7 @@ const FeedClient = () => {
   const requestGenerationRef = useRef(0);
   const observer = useRef<IntersectionObserver | null>(null);
   const hasMounted = useRef(false);
+  const resolvedIdentity = useRef<string | null>(null);
   const hasDetailHistoryEntryRef = useRef(false);
   const hasFeedCommentHistoryEntryRef = useRef(false);
 
@@ -238,13 +244,13 @@ const FeedClient = () => {
   );
 
   const loadMore = useCallback(async () => {
-    if (loading || !hasMore) return;
+    if (!contentIdentity || loading || !hasMore) return;
     const requestGeneration = ++requestGenerationRef.current;
     setLoading(true);
     setError(null);
     const sortAtStart = activeSortRef.current;
     try {
-      const data = await getFeedCursor(nextCursor, 20, sortAtStart);
+      const data = await fetchFeed(nextCursor, sortAtStart);
       if (requestGeneration !== requestGenerationRef.current) return;
       setFeed(prevFeed => {
         const existingIds = new Set(prevFeed.map(p => p.diaryId));
@@ -264,7 +270,7 @@ const FeedClient = () => {
         setLoading(false);
       }
     }
-  }, [nextCursor, loading, hasMore]);
+  }, [nextCursor, loading, hasMore, contentIdentity, fetchFeed]);
 
   const lastPostElementRef = useCallback(
     (node: HTMLDivElement) => {
@@ -285,15 +291,33 @@ const FeedClient = () => {
   );
 
   useEffect(() => {
-    if (!hasMounted.current && !loading) {
-      hasMounted.current = true;
-      loadMore();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    const generation = ++requestGenerationRef.current;
+    hasMounted.current = Boolean(contentIdentity);
+    setFeed([]);
+    setNextCursor(null);
+    setHasMore(true);
+    setError(null);
+    setLoading(Boolean(contentIdentity));
+    if (!contentIdentity) return;
+    void fetchFeed(null, activeSortRef.current).then(data => {
+      if (generation !== requestGenerationRef.current) return;
+      resolvedIdentity.current = contentIdentity;
+      setFeed(data.items);
+      setNextCursor(data.nextCursor);
+      setHasMore(data.nextCursor != null && data.hasNext);
+    }).catch(error => {
+      if (generation !== requestGenerationRef.current) return;
+      resolvedIdentity.current = contentIdentity;
+      console.error('Error fetching feed:', error);
+      setError('initial');
+    }).finally(() => {
+      if (generation === requestGenerationRef.current) setLoading(false);
+    });
+    return () => { requestGenerationRef.current++; };
+  }, [contentIdentity, fetchFeed]);
 
   const handleSortChange = useCallback(async (sort: FeedSortMode) => {
-    if (sort === activeSortRef.current) return;
+    if (!contentIdentity || sort === activeSortRef.current) return;
 
     const requestGeneration = ++requestGenerationRef.current;
     setSelectedSort(sort);
@@ -304,13 +328,15 @@ const FeedClient = () => {
     setError(null);
     setLoading(true);
     try {
-      const data = await getFeedCursor(null, 20, sort);
+      const data = await fetchFeed(null, sort);
       if (requestGeneration !== requestGenerationRef.current) return;
+      resolvedIdentity.current = contentIdentity;
       setFeed(data.items);
       setNextCursor(data.nextCursor);
       setHasMore(data.nextCursor != null && data.hasNext);
     } catch (err) {
       if (requestGeneration !== requestGenerationRef.current) return;
+      resolvedIdentity.current = contentIdentity;
       console.error('Error fetching feed:', err);
       setError('initial');
     } finally {
@@ -318,7 +344,7 @@ const FeedClient = () => {
         setLoading(false);
       }
     }
-  }, []);
+  }, [contentIdentity, fetchFeed]);
 
   const handleLikeToggle = async (diaryId: number) => {
     const target = feed.find(p => p.diaryId === diaryId);
@@ -377,10 +403,10 @@ const FeedClient = () => {
     );
   };
 
-  const isInitialLoading =
-    feed.length === 0 && (loading || !hasMounted.current);
+  const isInitialLoading = !contentIdentity || resolvedIdentity.current !== contentIdentity ||
+    (feed.length === 0 && (loading || !hasMounted.current));
 
-  if (error === 'initial') {
+  if (error === 'initial' && !isInitialLoading) {
     return (
       <div className="flex h-screen flex-col items-center justify-center gap-4">
         <p className="text-gray-500">피드를 불러오지 못했습니다.</p>

@@ -24,6 +24,7 @@ declare module 'axios' {
     authSession?: Omit<AuthSession, 'token'>;
     skipAuthRefresh?: boolean;
     notificationDetail?: boolean;
+    anonymousPublic?: boolean;
   }
 }
 
@@ -224,6 +225,7 @@ api.interceptors.request.use(async config => {
     config.skipAuthRefresh = true;
     return config;
   };
+  if (config.anonymousPublic && publicRequest) return anonymousPublicRequest();
   const endedUncertain = (current: typeof session) => current.uncertain &&
     (current.transitioning || current.failureId || current.verificationPending);
   if ((session.loggingOut || endedUncertain(session)) && publicRequest) return anonymousPublicRequest();
@@ -257,7 +259,13 @@ api.interceptors.request.use(async config => {
   if (session.loggingOut && !config.skipAuthRefresh) {
     throw new axios.CanceledError();
   }
-  if (config.authSession && !sameSession(requestSession(config)!, session)) throw new axios.CanceledError();
+  if (config.authSession) {
+    const expected = requestSession(config)!;
+    if (!sameSession(expected, session) ||
+        ((config as InternalAxiosRequestConfig & { _retry?: boolean })._retry &&
+          (expected.revision !== session.revision || expected.token !== session.token)))
+      throw new axios.CanceledError();
+  }
   let token = session.token;
   if (config.guardFreshAuth && config.url === '/auth/logout') {
     const expectedAuthorization = config.headers.Authorization || undefined;
@@ -400,12 +408,15 @@ api.interceptors.response.use(
         // tokenManager가 중복 요청 방지 및 토큰 갱신을 처리
         const newAccessToken = await refreshAccessToken(requestSession(originalRequest));
         // 재발급은 공유되지만 취소된 원 요청은 다시 보내지 않는다.
-        if (originalRequest.signal?.aborted || !sameSession(requestSession(originalRequest)!, getAuthSession())) {
+        const retrySession = getAuthSession();
+        if (originalRequest.signal?.aborted || !sameSession(requestSession(originalRequest)!, retrySession) ||
+            retrySession.token !== newAccessToken || retrySession.uncertain || retrySession.loggingOut ||
+            retrySession.transitioning || retrySession.failureId) {
           return Promise.reject(new axios.CanceledError());
         }
 
         // 새로 발급받은 토큰으로 원래 요청의 헤더를 수정
-        applyRequestSession(originalRequest, getAuthSession());
+        applyRequestSession(originalRequest, retrySession);
 
         // 원래 요청을 다시 시도
         return api(originalRequest);

@@ -459,4 +459,31 @@ describe('실제 인증 복구와 공유 원장', () => {
     expect(adapter).toHaveBeenCalledTimes(1);
   });
 
+
+  it('401 갱신 뒤 스냅샷 사이 계정이 바뀌면 이전 요청을 새 계정으로 보내지 않는다', async () => {
+    const ledger = await import('@/lib/auth/sessionLedger');
+    const a = newAuthSession('token-a', 'a'), b = newAuthSession('token-b', 'b');
+    writeAuthSession(a); await ledger.commitAuthSession(a, a, true);
+    const { default: api } = await import('@/lib/api/api');
+    const coordinator = await import('@/lib/auth/sessionCoordinator');
+    const manager = await import('@/lib/auth/tokenManager');
+    vi.spyOn(manager, 'refreshAccessToken').mockImplementation(async () => {
+      const renewed = { ...a, token: 'renewed-a', revision: 1 };
+      await ledger.commitAuthSession(renewed, a, true);
+      await ledger.commitAuthSession(b, renewed, true);
+      vi.spyOn(coordinator, 'getAuthSession').mockReturnValueOnce(renewed);
+      return 'renewed-a';
+    });
+    const sent: string[] = [];
+    const adapter = vi.fn(async config => {
+      sent.push(config.headers.Authorization);
+      throw new AxiosError('Unauthorized', undefined, config, undefined,
+        { config, status: 401, statusText: 'Unauthorized', data: {}, headers: {} });
+    });
+    api.defaults.adapter = adapter;
+    await expect(api.patch('/sse/notifications')).rejects.toMatchObject({ code: 'ERR_CANCELED' });
+    expect(adapter).toHaveBeenCalledTimes(1);
+    expect(sent).toEqual(['Bearer token-a']);
+  });
+
 });

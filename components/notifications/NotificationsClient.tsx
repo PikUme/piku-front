@@ -69,7 +69,9 @@ const SessionNotifications = ({ visible, credentialVerified }: { visible: boolea
       queryClient.removeQueries({ queryKey: ['notifications', user?.id, sessionKey] });
     };
   }, [sessionKey, user?.id, queryClient]);
-  const { setUnreadCount, decrementUnreadCount } = useNotificationStore();
+  const { setUnreadCount, decrementUnreadCount, unreadCount, snapshotVersion } = useNotificationStore();
+  const listSnapshot = useRef<{ count: number; version: number } | null>(null);
+  const lastListInvalidation = useRef<string | null>(null);
   const lastVerifiedRevision = useRef(session.revision);
   useEffect(() => {
     if (!credentialVerified) return;
@@ -112,15 +114,23 @@ const SessionNotifications = ({ visible, credentialVerified }: { visible: boolea
     fetchNextPage,
     hasNextPage,
     isFetchingNextPage,
+    isFetching,
     isLoading,
   } = useInfiniteQuery({
     queryKey: ['notifications', user?.id, sessionKey],
     enabled: Boolean(sessionKey && credentialVerified),
-    queryFn: ({ pageParam = 0, signal }) => {
+    queryFn: async ({ pageParam = 0, signal }) => {
       const current = getAuthSession();
       if (!sessionKey || current.id !== sessionKey || current.userId !== user?.id ||
           current.loggingOut || current.transitioning || current.failureId) throw new Error('인증 세션이 변경되었습니다.');
-      return getNotifications(pageParam, 20, signal);
+      const start = useNotificationStore.getState();
+      const result = await getNotifications(pageParam, 20, signal);
+      if (pageParam === 0) {
+        const end = useNotificationStore.getState();
+        listSnapshot.current = start.unreadCount === end.unreadCount && start.snapshotVersion === end.snapshotVersion
+          ? { count: end.unreadCount, version: end.snapshotVersion ?? 0 } : null;
+      }
+      return result;
     },
     getNextPageParam: (lastPage) => {
       return lastPage.last ? undefined : lastPage.number + 1;
@@ -128,17 +138,33 @@ const SessionNotifications = ({ visible, credentialVerified }: { visible: boolea
     initialPageParam: 0,
   });
 
+  // 배지가 먼저 바뀌면 목록도 다시 조회한다. 재조회가 끝나기 전 행은 수치 추정에 쓰지 않는다.
+  useEffect(() => {
+    if (!data || isFetching || !credentialVerified) return;
+    if (listSnapshot.current?.count === unreadCount && listSnapshot.current?.version === (snapshotVersion ?? 0)) {
+      lastListInvalidation.current = null;
+      return;
+    }
+    const target = JSON.stringify([unreadCount, snapshotVersion ?? 0]);
+    if (lastListInvalidation.current === target) return;
+    lastListInvalidation.current = target;
+    void queryClient.invalidateQueries({ queryKey: ['notifications', user?.id, sessionKey] });
+  }, [data, isFetching, unreadCount, snapshotVersion, credentialVerified, queryClient, user?.id, sessionKey]);
+
   const notifications = data?.pages.flatMap((page) => page.content) || [];
 
   const captureCount = () => {
     const state = useNotificationStore.getState();
-    return { version: state.snapshotVersion ?? 0, count: state.unreadCount };
+    const version = state.snapshotVersion ?? 0;
+    const listFresh = listSnapshot.current?.count === state.unreadCount && listSnapshot.current?.version === version &&
+      queryClient.isFetching({ queryKey: ['notifications', user?.id, sessionKey] }) === 0;
+    return { version, count: state.unreadCount, listFresh };
   };
   type CountSnapshot = ReturnType<typeof captureCount>;
   const applyCountChange = (session: AuthSession, initial: CountSnapshot, all = false) => {
     const current = captureCount();
     // 재연결의 서버 초기값이 변경 응답보다 먼저 도착하면 다시 감소시키지 않는다.
-    if (current.version !== initial.version || current.count !== initial.count) {
+    if (!initial.listFresh || current.version !== initial.version || current.count !== initial.count) {
       requestUnreadSnapshot(session.id);
       publishNotificationChange(session.id, { resync: true });
       return;

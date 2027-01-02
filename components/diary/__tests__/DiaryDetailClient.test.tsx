@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { deleteDiary, getDiaryById } from '@/lib/api/diary';
 import type { DiaryDetail } from '@/types/diary';
@@ -70,7 +70,7 @@ vi.mock('@/components/feed/ProfileHoverCard', () => ({
   ),
 }));
 
-let authState: { user: { id: string } | null; isLoggedIn: boolean } = {
+let authState: { user: { id: string } | null; isLoggedIn: boolean; authStatus?: string } = {
   user: null,
   isLoggedIn: false,
 };
@@ -106,6 +106,24 @@ describe('DiaryDetailClient', () => {
   afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it('기존 로그인 확인 중 공개 상세를 먼저 요청하거나 오류를 표시하지 않는다', async () => {
+    const { newAuthSession, writeAuthSession } = await import('@/lib/auth/sessionCoordinator');
+    writeAuthSession(newAuthSession('token-a', 'a'));
+    authState = { user: null, isLoggedIn: false, authStatus: 'checking' };
+    vi.mocked(getDiaryById).mockResolvedValue(diary);
+    const view = render(<DiaryDetailClient diaryId={42} />);
+    try {
+      expect(getDiaryById).not.toHaveBeenCalled();
+      expect(screen.queryByAltText('일기를 찾을 수 없습니다.')).not.toBeInTheDocument();
+      await act(async () => {
+        authState = { user: { id: 'owner-id' }, isLoggedIn: true, authStatus: 'authenticated' };
+        view.rerender(<DiaryDetailClient diaryId={42} />);
+      });
+      await waitFor(() => expect(getDiaryById).toHaveBeenCalledTimes(1));
+      expect(await screen.findByText('오늘의 일기')).toBeInTheDocument();
+    } finally { view.unmount(); localStorage.clear(); }
   });
 
   it('조회된 공개 일기를 카드 액션에서 공유한다', async () => {

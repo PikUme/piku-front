@@ -145,11 +145,12 @@ export const getMonthlyDiaries = async (
 export const getDiaryById = async (
   diaryId: number,
   notificationDetail = false,
-  options?: { authenticated?: boolean },
+  options?: { authenticated?: boolean; anonymousPublic?: boolean },
 ): Promise<DiaryDetail> => {
   try {
     const response = await api.get<DiaryDetail>(`/diary/${diaryId}`, {
       notificationDetail, ...(options?.authenticated ? { guardFreshAuth: true } : {}),
+      ...(options?.anonymousPublic ? { anonymousPublic: true } : {}),
     });
     return response.data;
   } catch (error) {
