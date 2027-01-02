@@ -13,6 +13,7 @@ vi.mock('@/lib/auth/sessionLedger', async () => {
       return { previous: previous.token ? previous : null, snapshot };
     },
     commitAuthSession: async (next: import('@/lib/auth/sessionCoordinator').AuthSession) => sessions.writeAuthSession(next),
+    recordVerifiedSession: async (expected: import('@/lib/auth/sessionCoordinator').AuthSession) => expected,
     verifyNotificationSession: async (expected: import('@/lib/auth/sessionCoordinator').AuthSession) => expected,
     assertNotificationSession: async (expected: import('@/lib/auth/sessionCoordinator').AuthSession, userId: string) => {
       const current = sessions.getAuthSession();
@@ -260,7 +261,7 @@ describe('NotificationsClient', () => {
       expect(mockMarkNotificationAsRead).toHaveBeenCalledWith(1);
       expect(mockDecrementUnreadCount).toHaveBeenCalledTimes(1);
     });
-    expect(mockPublishUnreadCountToSseWorker).toHaveBeenCalledWith(2, expect.any(String), 3);
+    expect(mockPublishUnreadCountToSseWorker).toHaveBeenCalledWith(2, expect.any(String), 3, expect.any(String));
     expect(mockPush).not.toHaveBeenCalled();
   });
 
@@ -286,7 +287,7 @@ describe('NotificationsClient', () => {
       expect(markAllNotificationsAsRead).toHaveBeenCalledTimes(1);
     });
 
-    expect(mockPublishUnreadCountToSseWorker).toHaveBeenCalledWith(0, expect.any(String), expect.any(Number));
+    expect(mockPublishUnreadCountToSseWorker).toHaveBeenCalledWith(0, expect.any(String), expect.any(Number), expect.any(String));
   });
 
   it('읽음 처리 성공 시 렌더 시점이 아니라 현재 store의 unread count를 전파한다', async () => {
@@ -306,7 +307,7 @@ describe('NotificationsClient', () => {
     await waitFor(() => {
       expect(mockMarkNotificationAsRead).toHaveBeenCalledWith(1);
     });
-    expect(mockPublishUnreadCountToSseWorker).toHaveBeenCalledWith(0, expect.any(String), expect.any(Number));
+    expect(mockPublishUnreadCountToSseWorker).toHaveBeenCalledWith(0, expect.any(String), expect.any(Number), expect.any(String));
   });
 
   it('COMMENT 알림 클릭 시 페이지 이동 대신 일기 모달을 연다', async () => {
@@ -847,7 +848,7 @@ it.each(
     if (session === 'same') {
       await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ['notifications', 'a', original.id] }));
       expect(mockUnreadCountState.value).toBe(action === 'all' ? 0 : 2);
-      expect(mockPublishUnreadCountToSseWorker).toHaveBeenCalledWith(action === 'all' ? 0 : 2, original.id, 3);
+      expect(mockPublishUnreadCountToSseWorker).toHaveBeenCalledWith(action === 'all' ? 0 : 2, original.id, 3, expect.any(String));
     } else {
       expect(invalidate).not.toHaveBeenCalled();
       expect(mockUnreadCountState.value).toBe(3);

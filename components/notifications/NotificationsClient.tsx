@@ -25,7 +25,7 @@ import useNotificationStore from '../store/notificationStore';
 import useAuthStore from '../store/authStore';
 import AnonymousProfileIcon from '@/components/common/AnonymousProfileIcon';
 import { getAuthSession, isLoginAttemptPending, sameSession, type AuthSession } from '@/lib/auth/sessionCoordinator';
-import { publishNotificationChange, NOTIFICATION_CHANGE_KEY, isNotificationChange } from '@/lib/notifications/sessionChanges';
+import { publishNotificationChange, NOTIFICATION_CHANGE_KEY, isNotificationChange, newNotificationChangeId, rememberNotificationChange } from '@/lib/notifications/sessionChanges';
 import { publishUnreadCountToSseWorker, requestUnreadSnapshot } from '@/lib/sse/sseSharedWorkerClient';
 
 const RESOURCE_NOT_FOUND =
@@ -145,8 +145,10 @@ const SessionNotifications = ({ credentialVerified }: { credentialVerified: bool
     if (all) setUnreadCount(0);
     else decrementUnreadCount();
     const count = useNotificationStore.getState().unreadCount;
-    publishUnreadCountToSseWorker(count, session.id, current.count);
-    publishNotificationChange(session.id, { count, expectedCount: current.count });
+    const changeId = newNotificationChangeId();
+    rememberNotificationChange(changeId);
+    publishUnreadCountToSseWorker(count, session.id, current.count, changeId);
+    publishNotificationChange(session.id, { count, expectedCount: current.count, changeId });
   };
 
   const isCurrentSession = (session: AuthSession) => {

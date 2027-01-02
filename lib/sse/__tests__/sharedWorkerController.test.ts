@@ -266,6 +266,28 @@ it('거절된 새 자격의 복귀와 읽음 변경은 기존 SSE와 배지를 �
   port.send({ type: 'DISCONNECT', clientId: 'tab' });
 });
 
+it('같은 변경의 중복은 무시하고 서로 다른 동시 변경은 서버 초기값으로 맞춘다', () => {
+  const sources: Source[] = [];
+  const controller = createSseSharedWorkerController({ createEventSource: () => {
+    const source = new Source(); sources.push(source); return source;
+  } });
+  const first = new Port(), second = new Port();
+  controller.connectPort(first); controller.connectPort(second);
+  first.send({ type: 'CONNECT', clientId: 'first', session: a, token: a.token!, serverUrl: '/api' });
+  second.send({ type: 'CONNECT', clientId: 'second', session: a, token: a.token!, serverUrl: '/api' });
+  sources[0].onmessage?.({ data: '7' });
+  first.send({ type: 'UNREAD_COUNT_CHANGED', clientId: 'first', sessionId: a.id, count: 6, expectedCount: 7, changeId: 'one' });
+  second.send({ type: 'UNREAD_COUNT_CHANGED', clientId: 'second', sessionId: a.id, count: 6, expectedCount: 7, changeId: 'one' });
+  expect(sources).toHaveLength(1);
+  second.send({ type: 'UNREAD_COUNT_CHANGED', clientId: 'second', sessionId: a.id, count: 6, expectedCount: 7, changeId: 'two' });
+  expect(sources).toHaveLength(2);
+  sources[1].onmessage?.({ data: '5' });
+  expect(first.postMessage).toHaveBeenLastCalledWith({ type: 'SET_UNREAD_COUNT', count: 5, snapshot: true });
+  expect(second.postMessage).toHaveBeenLastCalledWith({ type: 'SET_UNREAD_COUNT', count: 5, snapshot: true });
+  first.send({ type: 'DISCONNECT', clientId: 'first' });
+  second.send({ type: 'DISCONNECT', clientId: 'second' });
+});
+
 it('늦은 읽음 결과의 스냅샷 재요청은 한 번만 재연결하고 서버 초기값을 전달한다', () => {
   const sources: Source[] = [];
   const controller = createSseSharedWorkerController({ createEventSource: () => {

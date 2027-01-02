@@ -40,6 +40,7 @@ export type SseTabToWorkerMessage =
       sessionId: string;
       count: number;
       expectedCount?: number;
+      changeId?: string;
     }
   | { type: 'REFRESH_UNREAD_COUNT'; clientId: string; sessionId: string }
   | {
@@ -59,6 +60,7 @@ export type SseWorkerToTabMessage =
       type: 'SET_UNREAD_COUNT';
       count: number;
       snapshot?: boolean;
+      changeId?: string;
     }
   | {
       type: 'INCREMENT_UNREAD_COUNT';

@@ -13,6 +13,7 @@ vi.mock('@/lib/auth/sessionLedger', async () => {
       return { previous: previous.token ? previous : null, snapshot };
     },
     commitAuthSession: async (next: import('@/lib/auth/sessionCoordinator').AuthSession) => sessions.writeAuthSession(next),
+    recordVerifiedSession: async (expected: import('@/lib/auth/sessionCoordinator').AuthSession) => expected,
     verifyNotificationSession: async (expected: import('@/lib/auth/sessionCoordinator').AuthSession) => expected,
     assertNotificationSession: async (expected: import('@/lib/auth/sessionCoordinator').AuthSession, userId: string) => {
       const current = sessions.getAuthSession();
@@ -395,6 +396,41 @@ describe('SSEInitializer', async () => {
     });
 
     expect(eventSources).toHaveLength(3);
+  });
+
+  it('직접 연결은 중복 변경을 무시하고 동시 변경은 서버 초기값으로 다시 맞춘다', async () => {
+    vi.stubGlobal('SharedWorker', undefined);
+    render(<SSEInitializer />);
+    await act(async () => {});
+    await act(async () => { eventSources[0].onmessage?.({ data: '7' }); });
+    const session = getAuthSession();
+    const change = (changeId: string) => window.dispatchEvent(new StorageEvent('storage', {
+      key: 'piku-notification-change-v1',
+      newValue: JSON.stringify({ sessionId: session.id, changeId, expectedCount: 7, count: 6 }),
+    }));
+    await act(async () => { change('direct-one'); change('direct-one'); });
+    expect(useNotificationStore.getState().unreadCount).toBe(6);
+    expect(eventSources).toHaveLength(1);
+    await act(async () => { change('direct-two'); });
+    expect(eventSources).toHaveLength(2);
+    await act(async () => { eventSources[1].onmessage?.({ data: '5' }); });
+    expect(useNotificationStore.getState().unreadCount).toBe(5);
+  });
+
+  it('저장소 이벤트 전에도 구 자격의 직접 SSE 증가는 버리고 새 초기값을 받는다', async () => {
+    vi.stubGlobal('SharedWorker', undefined);
+    render(<SSEInitializer />);
+    await act(async () => {});
+    await act(async () => { eventSources[0].onmessage?.({ data: '7' }); });
+    const current = getAuthSession();
+    const next = { ...current, revision: current.revision + 1, token: 'renewed' };
+    localStorage.setItem('piku-auth-session-v1', JSON.stringify(next));
+    await act(async () => { eventSources[0].onmessage?.({ data: 'new' }); });
+    expect(useNotificationStore.getState().unreadCount).toBe(7);
+    await act(async () => { writeAuthSession(next); });
+    expect(eventSources).toHaveLength(2);
+    await act(async () => { eventSources[1].onmessage?.({ data: '6' }); });
+    expect(useNotificationStore.getState().unreadCount).toBe(6);
   });
 
   it('직접 SSE는 로그아웃 시작 시 연결을 닫고 늦은 이벤트를 무시한다', async () => {

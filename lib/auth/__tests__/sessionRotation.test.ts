@@ -13,6 +13,7 @@ vi.mock('@/lib/auth/sessionLedger', async () => {
       return { previous: previous.token ? previous : null, snapshot };
     },
     commitAuthSession: async (next: import('@/lib/auth/sessionCoordinator').AuthSession) => sessions.writeAuthSession(next),
+    recordVerifiedSession: async (expected: import('@/lib/auth/sessionCoordinator').AuthSession) => expected,
     verifyNotificationSession: async (expected: import('@/lib/auth/sessionCoordinator').AuthSession) => expected,
     assertNotificationSession: async (expected: import('@/lib/auth/sessionCoordinator').AuthSession, userId: string) => {
       const current = sessions.getAuthSession();

@@ -1,7 +1,17 @@
 // 알림 변경 신호에는 자격을 넣지 않는다. 수신 탭은 원장을 다시 확인한다.
 export const NOTIFICATION_CHANGE_KEY = 'piku-notification-change-v1';
 
-export interface NotificationCountChange { count?: number; expectedCount?: number; resync?: boolean }
+export interface NotificationCountChange { count?: number; expectedCount?: number; resync?: boolean; changeId?: string }
+
+const seenChanges = new Set<string>();
+export const newNotificationChangeId = () => globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
+export const rememberNotificationChange = (id?: string) => {
+  if (!id) return true;
+  if (seenChanges.has(id)) return false;
+  seenChanges.add(id);
+  if (seenChanges.size > 256) seenChanges.delete(seenChanges.values().next().value!);
+  return true;
+};
 
 export const publishNotificationChange = (sessionId: string, change: NotificationCountChange = {}) => {
   try {

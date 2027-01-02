@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import { AuthStatus, User } from '@/types/auth';
 import { AUTH_TOKEN_KEY } from '@/lib/constants';
-import { getAuthSession, isLoginAttemptPending, sameSession, withAuthCookieLock, type AuthSession } from '@/lib/auth/sessionCoordinator';
+import { AuthSessionChangedError, getAuthSession, isLoginAttemptPending, sameSession, withAuthCookieLock, type AuthSession } from '@/lib/auth/sessionCoordinator';
 import useNotificationStore from './notificationStore';
 
 interface AuthState {
@@ -17,9 +17,14 @@ interface AuthState {
 
 let authCheckPromise: Promise<void> | null = null;
 let verifiedAuthStamp: string | null = null;
+const sameCredential = (a: AuthSession, b: AuthSession) => sameSession(a, b) &&
+  a.revision === b.revision && a.token === b.token && a.userId === b.userId &&
+  !!a.loggingOut === !!b.loggingOut && !!a.uncertain === !!b.uncertain &&
+  !!a.transitioning === !!b.transitioning && a.failureId === b.failureId &&
+  !!a.verificationPending === !!b.verificationPending;
 const authStamp = (session: AuthSession, userId: string) =>
   JSON.stringify([session.id, session.revision, session.userId, userId, !!session.loggingOut,
-    !!session.uncertain, !!session.transitioning, session.failureId]);
+    !!session.uncertain, !!session.transitioning, session.failureId, !!session.verificationPending]);
 let authCheckSession: AuthSession | null = null;
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
 let skipAuthPersistence = false;
@@ -54,6 +59,13 @@ const useAuthStore = create<AuthState>()(
         }
       },
       checkAuth: async () => {
+        const setAnonymousLocally = () => {
+          if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+          const previous = skipAuthPersistence;
+          skipAuthPersistence = true;
+          try { set({ authStatus: 'anonymous', isLoggedIn: false, user: null }); }
+          finally { skipAuthPersistence = previous; }
+        };
         const setChecking = (user: User | null) => {
           // 확인 중인 화면 상태를 다른 탭의 영구 로그인 상태에 쓰지 않는다.
           const previous = skipAuthPersistence;
@@ -69,6 +81,21 @@ const useAuthStore = create<AuthState>()(
           if (session.loggingOut) {
             set({ authStatus: 'anonymous', isLoggedIn: false, user: null });
             void import('@/lib/api/auth').then(({ resumeInterruptedLogout }) => resumeInterruptedLogout(session)).catch(() => {});
+            return;
+          }
+          if (session.verificationPending) {
+            const { retryPendingVerification } = await import('@/lib/auth/tokenManager');
+            let result: 'recovered' | 'pending' | 'unavailable' = 'unavailable';
+            try { result = await retryPendingVerification(); } catch { /* 거절된 후보는 정리 경로에서 처리한다. */ }
+            const latest = getAuthSession();
+            if (!latest.verificationPending) return get().checkAuth();
+            if (result === 'recovered') return get().checkAuth();
+            if (result === 'unavailable' && get().authStatus !== 'authenticated') {
+              setAnonymousLocally();
+              return;
+            }
+            if (retryTimer) clearTimeout(retryTimer);
+            retryTimer = setTimeout(() => { void get().checkAuth(); }, 5000);
             return;
           }
           if (session.uncertain || session.transitioning || session.failureId) {
@@ -96,7 +123,12 @@ const useAuthStore = create<AuthState>()(
                 set({ authStatus: 'authenticated', isLoggedIn: true, user: normalizeUser(user) });
             } catch (error) {
               const latest = getAuthSession();
-              if (!sameSession(session, latest) || session.revision !== latest.revision) return get().checkAuth();
+              if (!sameCredential(session, latest)) return get().checkAuth();
+              if (error instanceof AuthSessionChangedError || (error as { code?: string })?.code === 'ERR_CANCELED') {
+                // 원장과 사본이 다르면 다른 탭의 자격을 건드리지 않고 로그인 화면으로 이동한다.
+                setAnonymousLocally();
+                return;
+              }
               const { BearerUserMismatchError } = await import('@/lib/auth/verifyBearer');
               const status = (error as { response?: { status?: number } }).response?.status;
               if (error instanceof BearerUserMismatchError || status === 403) {
@@ -130,7 +162,7 @@ const useAuthStore = create<AuthState>()(
           }
 
           if (authCheckPromise) {
-            if (authCheckSession && !sameSession(authCheckSession, session)) {
+            if (authCheckSession && !sameCredential(authCheckSession, session)) {
               // 이전 세션의 복구가 끝나면 현재 세션을 다시 확인한다.
               return authCheckPromise.then(() => get().checkAuth());
             }
@@ -143,10 +175,12 @@ const useAuthStore = create<AuthState>()(
           authCheckPromise = (async () => {
             try {
               const { getCurrentUser } = await import('@/lib/api/auth');
-              const currentUser = await getCurrentUser({ fresh: true });
-              if (sameSession(session, getAuthSession()) && !getAuthSession().loggingOut) {
-                const { verifyNotificationSession } = await import('@/lib/auth/sessionLedger');
-                const verified = await verifyNotificationSession(getAuthSession(), currentUser.id);
+              let verifiedRequestSession = session;
+              const currentUser = await getCurrentUser({ fresh: true, onVerifiedSession: value => { verifiedRequestSession = value; } });
+              if (sameCredential(verifiedRequestSession, getAuthSession()) && !getAuthSession().loggingOut) {
+                // 방금 성공한 본인 조회의 자격이 그대로일 때만 같은 결과를 이행한다.
+                const { recordVerifiedSession } = await import('@/lib/auth/sessionLedger');
+                const verified = await recordVerifiedSession(verifiedRequestSession, currentUser.id);
                 if (!sameSession(verified, getAuthSession()) || getAuthSession().loggingOut) {
                   checkLatest = true;
                   return;
@@ -173,8 +207,10 @@ const useAuthStore = create<AuthState>()(
                 skipAuthPersistence = true;
                 try { set({ authStatus: 'anonymous', isLoggedIn: false, user: null }); }
                 finally { skipAuthPersistence = false; }
-              } else if (!sameSession(session, after) || session.revision !== after.revision) {
+              } else if (!sameCredential(session, after)) {
                 checkLatest = true;
+              } else if (error instanceof AuthSessionChangedError || failure?.code === 'ERR_CANCELED') {
+                setAnonymousLocally();
               } else if (failure?.code !== 'ERR_CANCELED' && (!status || status === 429 || status >= 500)) {
                 // 네트워크 장애는 세션을 지우지 않고 복구를 다시 시도한다.
                 if (retryTimer) clearTimeout(retryTimer);
@@ -236,7 +272,7 @@ if (typeof window !== 'undefined') {
     const session = getAuthSession();
     const currentUser = useAuthStore.getState().user;
     if (session.token && !session.loggingOut && session.userId && currentUser?.id === session.userId) {
-      if (session.failureId || session.transitioning) void useAuthStore.getState().checkAuth();
+      if (session.failureId || session.transitioning || session.verificationPending) void useAuthStore.getState().checkAuth();
       return;
     }
     skipAuthPersistence = true;
@@ -252,7 +288,7 @@ if (typeof window !== 'undefined') {
   window.addEventListener('piku-auth-session', () => {
     const current = getAuthSession();
     // 로그인 시도는 완료 후, 갱신 결과 불명은 잠금 해제 후 화면 상태에 반영한다.
-    if (current.token && !isLoginAttemptPending() && (current.failureId || current.transitioning))
+    if (current.token && !isLoginAttemptPending() && (current.failureId || current.transitioning || current.verificationPending))
       void useAuthStore.getState().checkAuth();
   });
 

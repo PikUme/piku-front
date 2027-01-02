@@ -14,7 +14,7 @@ import {
   getAccessToken,
   refreshAccessToken,
 } from '@/lib/auth/tokenManager';
-import { NOTIFICATION_CHANGE_KEY, readNotificationChange } from '@/lib/notifications/sessionChanges';
+import { NOTIFICATION_CHANGE_KEY, readNotificationChange, rememberNotificationChange } from '@/lib/notifications/sessionChanges';
 import { createSseSharedWorkerConnection, publishUnreadCountToSseWorker, requestUnreadSnapshot } from '@/lib/sse/sseSharedWorkerClient';
 import type { SseWorkerToTabMessage } from '@/lib/sse/sharedWorkerProtocol';
 
@@ -60,12 +60,13 @@ const SSEInitializer = () => {
       if (!change || change.sessionId !== current.id || !current.userId || current.userId !== user?.id) return;
       void assertNotificationSession(current, current.userId).then(() => {
         if (!sameSession(current, getAuthSession())) return;
+        if (!rememberNotificationChange(change.changeId)) return;
         if (change.resync) { requestUnreadSnapshot(current.id); return; }
         if (typeof change.count !== 'number') return;
         const count = useNotificationStore.getState().unreadCount;
-        if (count !== change.expectedCount && count !== change.count) { requestUnreadSnapshot(current.id); return; }
+        if (count !== change.expectedCount) { requestUnreadSnapshot(current.id); return; }
         setUnreadCount(change.count);
-        publishUnreadCountToSseWorker(change.count, current.id, change.expectedCount);
+        publishUnreadCountToSseWorker(change.count, current.id, change.expectedCount, change.changeId);
       }).catch(() => {});
     };
     window.addEventListener('storage', syncChange);
@@ -152,6 +153,7 @@ const SSEInitializer = () => {
         case 'READY':
           break;
         case 'SET_UNREAD_COUNT':
+          if (message.changeId && !rememberNotificationChange(message.changeId)) break;
           if (message.snapshot) setUnreadSnapshot(message.count);
           else setUnreadCount(message.count);
           break;
@@ -258,8 +260,14 @@ const SSEInitializer = () => {
       let directMessages = Promise.resolve();
       eventSourceRef.current.onmessage = (event: { data: string }) => {
         directMessages = directMessages.then(async () => {
-          await assertNotificationSession(getAuthSession(), user!.id);
-          if (eventSourceRef.current !== source || !owns()) return;
+          const current = getAuthSession();
+          if (current.id !== connectionSession.id || current.userId !== connectionSession.userId ||
+              current.revision !== connectionSession.revision || current.token !== connectionSession.token) return;
+          await assertNotificationSession(connectionSession, user!.id);
+          const latest = getAuthSession();
+          if (eventSourceRef.current !== source || !owns() || latest.id !== connectionSession.id ||
+              latest.userId !== connectionSession.userId || latest.revision !== connectionSession.revision ||
+              latest.token !== connectionSession.token) return;
           if (isFirstMessage) {
             const count = parseInt(event.data, 10);
             if (Number.isSafeInteger(count) && count >= 0 && /^\d+$/.test(event.data)) {

@@ -1,5 +1,6 @@
 import { AUTH_TOKEN_KEY } from '@/lib/constants';
 
+
 const SESSION_KEY = 'piku-auth-session-v1';
 const LOCK_NAME = 'piku-auth-cookie-v1';
 const LOGOUT_KEY = 'piku-auth-logout-v1:';
@@ -25,6 +26,8 @@ export interface AuthSession {
   loggingOut?: boolean;
   failureId?: string;
   userId?: string;
+  legacySourceFingerprint?: string;
+  verificationPending?: boolean;
 }
 
 export class AuthSessionChangedError extends Error {
@@ -52,7 +55,8 @@ export const getAuthSession = (): AuthSession => {
     } catch { /* 손상된 상태는 이전 토큰으로 복구하지 않는다. */ }
     return { id: 'invalid', revision: 0, token: null };
   }
-  return { id: 'legacy', revision: 0, token: localStorage.getItem(AUTH_TOKEN_KEY),
+  const token = localStorage.getItem(AUTH_TOKEN_KEY);
+  return { id: 'legacy', revision: 0, token,
     loggingOut: (pendingLogouts.has('legacy') || localStorage.getItem(LOGOUT_KEY + 'legacy') !== null) || undefined };
   } catch { return { id: 'invalid', revision: 0, token: null }; }
 };
@@ -78,8 +82,12 @@ export const clearSessionLogoutMark = (session: AuthSession) => {
   try { localStorage.removeItem(LOGOUT_KEY + session.id); } catch { /* 저장소 오류 */ }
 };
 
-export const sameSession = (a: AuthSession, b: AuthSession) =>
-  a.id === b.id && (a.id !== 'legacy' || a.token === b.token || b.revision > a.revision);
+export const sameSession = (a: AuthSession, b: AuthSession) => {
+  if (a.id === b.id) return a.id !== 'legacy' || a.token === b.token || b.revision > a.revision;
+  if (a.id === 'legacy' && a.legacySourceFingerprint && b.legacySourceFingerprint) return a.legacySourceFingerprint === b.legacySourceFingerprint;
+  if (b.id === 'legacy' && b.legacySourceFingerprint && a.legacySourceFingerprint) return b.legacySourceFingerprint === a.legacySourceFingerprint;
+  return false;
+};
 
 export const writeAuthSession = (session: AuthSession) => {
   // 하나의 값을 세대와 토큰의 원자적인 기준으로 사용한다.

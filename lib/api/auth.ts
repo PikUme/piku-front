@@ -140,7 +140,7 @@ export const login = (data: LoginData) => {
   }).finally(finishAttempt);
 };
 
-export const getCurrentUser = async (options?: { fresh?: boolean; signal?: AbortSignal }): Promise<User> => {
+export const getCurrentUser = async (options?: { fresh?: boolean; signal?: AbortSignal; onVerifiedSession?: (session: ReturnType<typeof getAuthSession>) => void }): Promise<User> => {
   const response = options?.fresh || options?.signal
     ? await api.get('/auth/me', {
         ...(options.fresh ? { headers: { 'Cache-Control': 'no-cache, no-store' }, guardFreshAuth: true } : {}),
@@ -150,6 +150,11 @@ export const getCurrentUser = async (options?: { fresh?: boolean; signal?: Abort
   if (options?.fresh && (response.status !== 200 || typeof response.data?.user?.id !== 'string' ||
       !response.data.user.id.trim())) {
     throw new Error('인증 계정을 확인할 수 없습니다.');
+  }
+  if (options?.onVerifiedSession && response.config?.authSession) {
+    const authorization = response.config.headers?.Authorization;
+    if (typeof authorization === 'string' && authorization.startsWith('Bearer '))
+      options.onVerifiedSession({ ...response.config.authSession, token: authorization.slice(7) });
   }
   return response.data.user;
 };

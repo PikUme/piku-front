@@ -48,7 +48,7 @@ const postToActiveWorker = (message: SseTabToWorkerMessage) => {
   activePort?.postMessage(message);
 };
 
-export const publishUnreadCountToSseWorker = (count: number, sessionId: string, expectedCount?: number) => {
+export const publishUnreadCountToSseWorker = (count: number, sessionId: string, expectedCount?: number, changeId?: string) => {
   if (!activeClientId) {
     return;
   }
@@ -59,6 +59,7 @@ export const publishUnreadCountToSseWorker = (count: number, sessionId: string, 
     sessionId,
     count,
     expectedCount,
+    changeId,
   });
 };
 

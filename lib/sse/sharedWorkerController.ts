@@ -88,6 +88,7 @@ export const createSseSharedWorkerController = ({
   let isFirstMessage = true;
   let unreadCount: number | null = null;
   let resyncPending = false;
+  const seenChanges = new Set<string>();
   let isRefreshingToken = false;
   let refreshSequence = 0;
   let activeRefreshId: number | null = null;
@@ -284,9 +285,9 @@ export const createSseSharedWorkerController = ({
     connect();
   };
 
-  const applyUnreadCount = (count: number) => {
+  const applyUnreadCount = (count: number, changeId?: string) => {
     unreadCount = normalizeUnreadCount(count);
-    broadcast({ type: 'SET_UNREAD_COUNT', count: unreadCount });
+    broadcast({ type: 'SET_UNREAD_COUNT', count: unreadCount, ...(changeId ? { changeId } : {}) });
   };
 
   const removePort = (port: SseWorkerMessagePort) => {
@@ -308,6 +309,7 @@ export const createSseSharedWorkerController = ({
       session = undefined;
       serverUrl = null;
       unreadCount = null;
+      seenChanges.clear();
       resyncPending = false;
       isRefreshingToken = false;
       refreshPort = null;
@@ -487,9 +489,14 @@ export const createSseSharedWorkerController = ({
         if (!session || session.loggingOut || message.sessionId !== session.id ||
             state?.clientId !== message.clientId) break;
         withCurrentPort(port, state, () => {
-          if (message.expectedCount !== undefined && unreadCount !== message.expectedCount && unreadCount !== message.count) {
+          if (message.changeId) {
+            if (seenChanges.has(message.changeId)) return;
+            seenChanges.add(message.changeId);
+            if (seenChanges.size > 256) seenChanges.delete(seenChanges.values().next().value!);
+          }
+          if (message.expectedCount !== undefined && unreadCount !== message.expectedCount) {
             refreshUnreadSnapshot();
-          } else if (unreadCount !== message.count) applyUnreadCount(message.count);
+          } else if (unreadCount !== message.count) applyUnreadCount(message.count, message.changeId);
         });
         break;
       case 'REFRESH_UNREAD_COUNT':

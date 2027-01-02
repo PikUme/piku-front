@@ -1,4 +1,5 @@
 import { getAuthSession, newAuthSession, sameSession, writeAuthSession, AuthSessionChangedError, type AuthSession } from './sessionCoordinator';
+import { legacyFingerprint } from './legacyFingerprint';
 import { verifyBearerUser } from './verifyBearer';
 
 const DB = 'piku-auth-ledger-v1';
@@ -11,7 +12,7 @@ if (sharedUnavailable) tabRecord = initialTabRecord;
 const equal = (a: AuthSession, b: AuthSession) => sameSession(a, b) &&
   a.revision === b.revision && a.token === b.token && a.userId === b.userId &&
   !!a.uncertain === !!b.uncertain && !!a.transitioning === !!b.transitioning &&
-  a.failureId === b.failureId;
+  a.failureId === b.failureId && !!a.verificationPending === !!b.verificationPending;
 
 const open = (): Promise<IDBDatabase> => new Promise((resolve, reject) => {
   const request = indexedDB.open(DB, 1);
@@ -104,6 +105,23 @@ export const beginLoginSession = async (): Promise<{ previous: AuthSession | nul
   return { previous, snapshot };
 };
 
+// 해당 자격으로 성공한 본인 조회를 원장에 반영한다.
+export const recordVerifiedSession = async (expected: AuthSession, userId: string): Promise<AuthSession> => {
+  if (!expected.token || !userId || expected.loggingOut || expected.uncertain || expected.transitioning ||
+      expected.failureId || (expected.userId && expected.userId !== userId)) throw new AuthSessionChangedError();
+  const { withAuthCookieLock } = await import('./sessionCoordinator');
+  return withAuthCookieLock(async () => {
+    if (!equal(getAuthSession(), expected)) throw new AuthSessionChangedError();
+    const latest = await transact();
+    if (latest && (latest.loggingOut || !equal(latest, expected))) throw new AuthSessionChangedError();
+    const next = expected.id === 'legacy'
+      ? { ...newAuthSession(expected.token, userId), legacySourceFingerprint: await legacyFingerprint(expected.token) }
+      : expected.userId ? expected : newAuthSession(expected.token, userId);
+    await commitAuthSession(next, expected, true);
+    return next;
+  });
+};
+
 export const verifyNotificationSession = async (expected: AuthSession, userId: string): Promise<AuthSession> => {
   if (!expected.token || expected.loggingOut || expected.uncertain || expected.transitioning ||
       (expected.userId && expected.userId !== userId)) throw new AuthSessionChangedError();
@@ -114,19 +132,7 @@ export const verifyNotificationSession = async (expected: AuthSession, userId: s
     if (record.userId === userId && (!sharedUnavailable || tabVerified)) return expected;
   }
   await verifyBearerUser(expected.token, userId);
-  const { withAuthCookieLock, newAuthSession } = await import('./sessionCoordinator');
-  return withAuthCookieLock(async () => {
-    if (!equal(getAuthSession(), expected)) throw new AuthSessionChangedError();
-    const latest = await transact();
-    if (latest) {
-      if (latest.loggingOut) throw new AuthSessionChangedError();
-      if (!equal(latest, expected)) throw new AuthSessionChangedError();
-      if (latest.userId === userId && (!sharedUnavailable || tabVerified)) return latest;
-    }
-    const next = expected.userId ? expected : newAuthSession(expected.token, userId);
-    await commitAuthSession(next, expected, true);
-    return next;
-  });
+  return recordVerifiedSession(expected, userId);
 };
 
 export const assertNotificationSession = async (expected: AuthSession, userId: string) => {

@@ -1,3 +1,4 @@
+import { legacyFingerprint } from '@/lib/auth/legacyFingerprint';
 import { assertNotificationSession, assertSessionCurrent } from '@/lib/auth/sessionLedger';
 import { hasProblemType } from '@/lib/utils/apiError';
 // api.ts
@@ -193,6 +194,8 @@ api.interceptors.request.use(async config => {
     return config;
   }
 
+  if (config.authSession?.id === 'legacy')
+    config.authSession.legacySourceFingerprint = await legacyFingerprint(requestSession(config)?.token ?? null);
   let session = getAuthSession();
   // 로그아웃 대기 중에도 공개 조회는 익명으로 보낸다.
   const publicAuth = typeof config.url === 'string' &&
@@ -275,6 +278,8 @@ const isStaleFreshRequest = (config?: InternalAxiosRequestConfig) => {
 
 api.interceptors.response.use(
   async response => {
+    if (response.config.authSession?.id === 'legacy')
+      response.config.authSession.legacySourceFingerprint = await legacyFingerprint(requestSession(response.config)?.token ?? null);
     let current = getAuthSession();
     // 정상 갱신 중 도착한 응답은 잠금 해제 후 같은 로그인인지 확인한다.
     const sentSession = requestSession(response.config);
@@ -318,6 +323,8 @@ api.interceptors.response.use(
     const originalRequest = error.config as InternalAxiosRequestConfig & {
       _retry?: boolean;
     };
+    if (originalRequest?.authSession?.id === 'legacy')
+      originalRequest.authSession.legacySourceFingerprint = await legacyFingerprint(requestSession(originalRequest)?.token ?? null);
 
     // 이미 전송한 일기의 확정 중복은 이전 계정의 날짜 초안 정리에 전달한다.
     const sentDiaryConflict = originalRequest?.method?.toLowerCase() === 'post' &&
@@ -368,9 +375,7 @@ api.interceptors.response.use(
         }
 
         // 새로 발급받은 토큰으로 원래 요청의 헤더를 수정
-        if (originalRequest.headers) {
-          originalRequest.headers.Authorization = `Bearer ${newAccessToken}`;
-        }
+        applyRequestSession(originalRequest, getAuthSession());
 
         // 원래 요청을 다시 시도
         return api(originalRequest);
