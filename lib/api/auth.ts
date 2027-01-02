@@ -35,16 +35,22 @@ export class SignupSessionChangedError extends Error {
   }
 }
 
-type SignupResponse = MessageResponse & { user?: User };
+export class SignupPrerequisiteError extends Error {
+  constructor(public readonly reason: 'email' | 'nickname') { super('가입 정보를 다시 확인해 주세요.'); }
+}
+type SignupResponse = MessageResponse & { user?: { id: string; nickname: string; avatarUrl?: string | null } };
 
 // 가입과 로그인은 같은 쿠키 잠금과 검증된 세션 원장을 사용한다.
-export const signup = (data: SignupData, isCurrent: () => boolean = () => true) => {
+export const signup = (data: SignupData, isCurrent: () => boolean = () => true, prerequisite: () => 'email' | 'nickname' | null = () => null) => {
   const expected = getAuthSession();
   const finishAttempt = beginLocalLoginAttempt();
   return withAuthCookieLock(async () => {
     const current = getAuthSession();
-    if (expected.token || current.token || current.loggingOut || current.uncertain ||
-        !sameSession(expected, current)) throw new SignupSessionChangedError();
+    const anonymousRecovery = useAuthStore.getState().authStatus === 'anonymous' &&
+      Boolean(current.uncertain || current.failureId || current.transitioning || current.verificationPending);
+    if ((current.token && !anonymousRecovery) || current.loggingOut ||
+        !sameSession(expected, current) || expected.revision !== current.revision || expected.token !== current.token)
+      throw new SignupSessionChangedError();
     if (!isCurrent()) throw new Error('가입 화면이 변경되었습니다.');
     if (!data.agreements.terms || !data.agreements.privacy) throw new Error('필수 약관에 동의해주세요.');
     await assertSessionCurrent(current, true);
@@ -55,6 +61,8 @@ export const signup = (data: SignupData, isCurrent: () => boolean = () => true) 
       deviceId = generateUUID();
       localStorage.setItem('deviceId', deviceId);
     }
+    const reason = prerequisite();
+    if (reason) throw new SignupPrerequisiteError(reason);
     const { character, ...rest } = data;
     const response = await api.post<SignupResponse>('/auth/signup', {
       ...rest, fixedCharacterId: Number(character),
@@ -68,9 +76,7 @@ export const signup = (data: SignupData, isCurrent: () => boolean = () => true) 
       const header = response.headers?.authorization;
       const token = typeof header === 'string' && header.startsWith('Bearer ') ? header.slice(7).trim() : '';
       const user = response.data.user;
-      const rawId: unknown = user?.id;
-      const userId = typeof rawId === 'string' && rawId.trim() ? rawId :
-        typeof rawId === 'number' && Number.isFinite(rawId) ? String(rawId) : '';
+      const userId = typeof user?.id === 'string' && user.id.trim() ? user.id : '';
       if (token && user && userId && typeof user.nickname === 'string' && user.nickname.trim()) {
         try {
           await verifyBearerUser(token, userId);
@@ -78,9 +84,8 @@ export const signup = (data: SignupData, isCurrent: () => boolean = () => true) 
           if (!isCurrent() || !sameSession(snapshot, latest) || latest.revision !== snapshot.revision ||
               latest.token !== snapshot.token || latest.loggingOut) throw new AuthSessionChangedError();
           const next = { ...newAuthSession(token, userId), generation: (snapshot.generation ?? 0) + 1 };
-          await commitAuthSession(next, snapshot, true);
-          useAuthStore.getState().login({ ...user, id: userId, email: user.email || data.email,
-            avatar: user.avatar || user.avatarUrl || '' });
+          await commitAuthSession(next, snapshot, true, isCurrent);
+          useAuthStore.getState().login({ ...user, id: userId, email: data.email, avatar: user.avatarUrl || '' });
           sessionReady = true;
         } catch {
           // 계정 생성은 확정됐다. 세션 확인이나 저장 실패는 로그인 화면에서 복구한다.

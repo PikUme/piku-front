@@ -98,3 +98,32 @@ describe('가입과 공통 세션', () => {
     expect(mocks.post).not.toHaveBeenCalled();
   });
 });
+
+it.each(['email', 'nickname'] as const)('잠금 획득 후 %s 만료는 가입 요청을 막는다', async reason => {
+  const { signup, SignupPrerequisiteError } = await import('../auth');
+  await expect(signup(data, () => true, () => reason)).rejects.toMatchObject({ reason });
+  expect(mocks.post).not.toHaveBeenCalled();
+  expect(SignupPrerequisiteError).toBeDefined();
+});
+
+it('익명 화면의 불확실한 이전 자격은 신규 가입을 막지 않는다', async () => {
+  const { signup } = await import('../auth');
+  const { newAuthSession, getAuthSession } = await import('@/lib/auth/sessionCoordinator');
+  const { commitAuthSession } = await import('@/lib/auth/sessionLedger');
+  const { default: store } = await import('@/components/store/authStore');
+  await commitAuthSession({ ...newAuthSession('old-access', 'old-user'), uncertain: true }, getAuthSession());
+  store.setState({ authStatus: 'anonymous', isLoggedIn: false, user: null });
+  mocks.post.mockResolvedValue(success);
+  await expect(signup(data)).resolves.toEqual({ confirmed: true, sessionReady: true });
+  expect(mocks.post).toHaveBeenCalledTimes(1);
+});
+
+it('본인 확인 중 화면 이탈은 가입 세션을 저장하지 않는다', async () => {
+  const { signup } = await import('../auth');
+  const { getAuthSession } = await import('@/lib/auth/sessionCoordinator');
+  let current = true;
+  mocks.post.mockResolvedValue(success);
+  mocks.verify.mockImplementation(async () => { current = false; return 'user-1'; });
+  await expect(signup(data, () => current)).resolves.toEqual({ confirmed: true, sessionReady: false });
+  expect(getAuthSession().token).toBeNull();
+});

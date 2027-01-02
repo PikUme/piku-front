@@ -77,9 +77,15 @@ const transact = async (expected?: AuthSession, next?: AuthSession): Promise<Aut
 export const hasSharedSessionLedger = () => !sharedUnavailable;
 
 // 쿠키 변경 잠금 안에서 호출한다. 원장과 브라우저 사본이 다르면 자격을 사용하지 않는다.
-export const commitAuthSession = async (next: AuthSession, expected: AuthSession, verified = false) => {
+export const commitAuthSession = async (next: AuthSession, expected: AuthSession, verified = false, isCurrent: () => boolean = () => true) => {
   const previous = tabRecord;
+  if (!isCurrent()) throw new AuthSessionChangedError();
   await transact(expected, next);
+  if (!isCurrent()) {
+    // 저장 중 화면을 떠났으면 동일 세션과 버전일 때만 이전 상태로 복구한다.
+    try { await transact(next, expected); } catch { /* 새 세션은 보존한다. */ }
+    throw new AuthSessionChangedError();
+  }
   tabVerified = verified || Boolean(tabVerified && previous && previous.id === next.id &&
     previous.revision === next.revision && previous.token === next.token);
   try { writeAuthSession(next); }

@@ -17,7 +17,7 @@ import MobileView, { type MobileProgress } from './signup/MobileView';
 import DesktopView from './signup/DesktopView';
 import SignupCompletion from './signup/SignupCompletion';
 import useAuthStore from '@/components/store/authStore';
-import { SignupSessionChangedError } from '@/lib/api/auth';
+import { SignupPrerequisiteError, SignupSessionChangedError } from '@/lib/api/auth';
 import { getAuthSession } from '@/lib/auth/sessionCoordinator';
 import {
   AuthValues,
@@ -97,7 +97,7 @@ const SignupClient = () => {
   const [emailDomains, setEmailDomains] = useState<string[]>([]);
   const [isHydrated, setIsHydrated] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [signupComplete, setSignupComplete] = useState<{ character: string; characterDetails?: FixedCharacter; requiresLogin: boolean } | null>(null);
+  const [signupComplete, setSignupComplete] = useState<{ characterDetails?: FixedCharacter; requiresLogin: boolean } | null>(null);
   const selectedCharacter = useRef<FixedCharacter | undefined>(undefined);
   const isLoggedIn = useAuthStore(state => state.isLoggedIn);
   const authStatus = useAuthStore(state => state.authStatus);
@@ -634,7 +634,11 @@ const SignupClient = () => {
       const { verificationCode, passwordConfirm, ...signupData } = values;
       const submittedCharacter = [characterDetails, selectedCharacter.current]
         .find(character => character && String(character.id) === signupData.character);
-      const response = await signup({ ...signupData, emailVerificationToken: emailVerification.token, agreements }, () => requestVersion === emailRequestVersion.current);
+      const response = await signup({ ...signupData, emailVerificationToken: emailVerification.token, agreements }, () => requestVersion === emailRequestVersion.current, () => {
+        if (emailVerification.expiresAt <= Date.now()) return 'email';
+        if (nicknameReservation.expiresAt <= Date.now()) return 'nickname';
+        return null;
+      });
       if (requestVersion !== emailRequestVersion.current) return;
       if (!response.confirmed) {
         setMessage('가입 결과를 확인하지 못했습니다. 자동으로 다시 제출하지 않았습니다. 로그인 화면에서 가입 여부를 확인해주세요.');
@@ -651,17 +655,34 @@ const SignupClient = () => {
       const flowId = window.history.state?.pikumeSignupFlow ?? window.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
       window.history.replaceState({ ...window.history.state, pikumeSignupFlow: flowId, pikumeSignupDestination: destination }, '', window.location.href);
       try { sessionStorage.setItem('pikume:signup-completed-flow:v1', flowId); } catch { /* Storage is optional. */ }
-      setSignupComplete({ character: signupData.character, characterDetails: submittedCharacter, requiresLogin: !sessionReady });
+      setSignupComplete({ characterDetails: submittedCharacter, requiresLogin: !sessionReady });
       emailRequestPending.current = false;
     } catch (error) {
       if (requestVersion !== emailRequestVersion.current) return;
+      if (error instanceof SignupPrerequisiteError) {
+        if (error.reason === 'email') {
+          clearSignupVerificationSnapshot();
+          clearNicknameReservation();
+          setEmailVerification(null);
+          setSentVerification(null);
+          setMessage('이메일 인증이 만료되었습니다. 다시 인증해주세요.');
+        } else {
+          clearNicknameReservation();
+          setNicknameReservationError('닉네임 중복을 다시 확인해 주세요.');
+        }
+        signupPending.current = false;
+        emailRequestPending.current = false;
+        return;
+      }
       if (error instanceof SignupSessionChangedError) {
         signupPending.current = false;
         emailRequestPending.current = false;
-        clearSignupVerificationSnapshot();
-        clearNicknameReservation();
         const session = getAuthSession();
-        routerRef.current.replace(session.token && !session.loggingOut ? '/feed' : '/login');
+        if (useAuthStore.getState().isLoggedIn && session.token && !session.loggingOut && !session.uncertain) {
+          clearSignupVerificationSnapshot();
+          clearNicknameReservation();
+          routerRef.current.replace('/feed');
+        } else setMessage('로그인 상태가 변경되었습니다. 가입 정보를 확인하고 다시 시도해 주세요.');
         return;
       }
       const errorMessage = getApiErrorMessage(error, '회원가입에 실패했습니다.');

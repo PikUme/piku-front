@@ -75,7 +75,7 @@ describe('기존 회원가입 이메일 인증', () => {
     route.pathname = '/signup';
     vi.mocked(api.get).mockImplementation(async url => ({ data: url === '/auth/email-domains' ? ['gmail.com'] : [{ id: 1, type: 'CAT', displayImageUrl: '/cat.png' }] }));
     post.mockImplementation(async (url, data) => url === '/auth/signup'
-      ? { status: 201, headers: { 'content-type': 'application/json', authorization: 'Bearer signup-token' }, data: { message: '회원가입 성공', user: { id: 1, nickname: '테스터', avatarUrl: '/cat.png' } } }
+      ? { status: 201, headers: { 'content-type': 'application/json', authorization: 'Bearer signup-token' }, data: { message: '회원가입 성공', user: { id: '1', nickname: '테스터', avatarUrl: '/cat.png' } } }
       : { data: url === '/auth/send-verification/sign-up' ? sent : url === '/auth/verify-code' ? verified : url === '/auth/signup/nickname-reservations' ? { nickname: (data as { nickname: string }).nickname, expiresAt: '2026-09-28T09:10:00' } : { message: '회원가입 성공' } });
   });
   afterEach(() => {
@@ -146,7 +146,7 @@ describe('기존 회원가입 이메일 인증', () => {
     await completeFields();
     fireEvent.click(screen.getByAltText('캐릭터 고양이'));
     post.mockImplementationOnce(async () => ({ status, headers: { authorization: 'Bearer unexpected' },
-      data: { message: '처리 중', user: { id: 1, nickname: '테스터', avatarUrl: '/cat.png' } } }));
+      data: { message: '처리 중', user: { id: '1', nickname: '테스터', avatarUrl: '/cat.png' } } }));
     await act(async () => fireEvent.click(screen.getByRole('button', { name: '회원 가입' })));
     expect(screen.getByText(/가입 결과를 확인하지 못했습니다/)).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: '가입이 완료됐어요' })).not.toBeInTheDocument();
@@ -242,7 +242,7 @@ describe('기존 회원가입 이메일 인증', () => {
     expect(push).not.toHaveBeenCalled();
     expect(post.mock.calls.filter(([url]) => url === '/auth/signup')).toHaveLength(1);
     await act(async () => resolveSignup({ status: 201, headers: { 'content-type': 'application/json', authorization: 'Bearer signup-token' },
-      data: { message: '회원가입 성공', user: { id: 1, nickname: '테스터', avatarUrl: '/cat.png' } } }));
+      data: { message: '회원가입 성공', user: { id: '1', nickname: '테스터', avatarUrl: '/cat.png' } } }));
     expect(screen.getByRole('heading', { name: '가입이 완료됐어요' })).toBeInTheDocument();
     await act(async () => vi.advanceTimersByTime(1800));
     expect(push).toHaveBeenCalledExactlyOnceWith('/feed');
@@ -420,7 +420,7 @@ describe('기존 회원가입 이메일 인증', () => {
     await act(async () => view.rerender(<SignupClient />));
     await act(async () => resolveSignup({
       status: 201, headers: { authorization: 'Bearer late-token' },
-      data: { message: '회원가입 성공', user: { id: 1, nickname: '테스터', avatarUrl: '/cat.png' } },
+      data: { message: '회원가입 성공', user: { id: '1', nickname: '테스터', avatarUrl: '/cat.png' } },
     }));
 
     expect(push).not.toHaveBeenCalled();

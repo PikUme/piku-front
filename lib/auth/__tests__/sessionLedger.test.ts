@@ -406,3 +406,20 @@ describe('공통 인증 원장', () => {
   });
 
 });
+
+it('저장 중 취소된 가입 자격은 브라우저에 반영하지 않고 원장을 복구한다', async () => {
+  vi.resetModules();
+  localStorage.clear();
+  const db = database();
+  vi.stubGlobal('indexedDB', db);
+  try {
+    const sessions = await import('../sessionCoordinator');
+    const ledger = await import('../sessionLedger');
+    const previous = sessions.getAuthSession();
+    const next = sessions.newAuthSession('test-access', 'user');
+    let checks = 0;
+    await expect(ledger.commitAuthSession(next, previous, true, () => ++checks === 1)).rejects.toThrow();
+    expect(sessions.getAuthSession().token).toBeNull();
+    expect(db.read()).toMatchObject({ id: previous.id, token: null });
+  } finally { vi.unstubAllGlobals(); localStorage.clear(); }
+});

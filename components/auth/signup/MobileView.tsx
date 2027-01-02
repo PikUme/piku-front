@@ -50,8 +50,9 @@ interface MobileViewProps extends AuthFormProps {
   onProgress: (progress: MobileProgress) => void;
 }
 
-function AgreementsSheet({ agreements, errors, onChange, onChangeAll, onClose, onNext }: {
+function AgreementsSheet({ agreements, errors, isSubmitting, onChange, onChangeAll, onClose, onNext }: {
   errors?: AuthFormProps['errors'];
+  isSubmitting: boolean;
   agreements: AuthFormProps['agreements'];
   onChange: AuthFormProps['handleAgreementChange'];
   onChangeAll: AuthFormProps['handleAgreeAllChange'];
@@ -81,26 +82,26 @@ function AgreementsSheet({ agreements, errors, onChange, onChangeAll, onClose, o
           <button type="button" className="min-h-11 min-w-11" aria-label="약관 닫기" onClick={close}><X size={22} className="mx-auto" /></button>
         </div>
         {detail ? <>
-          <div className="my-4 min-h-0 overflow-y-auto whitespace-pre-wrap text-sm leading-6 text-gray-700 dark:text-gray-300">
+          <div tabIndex={0} role="region" aria-label="약관 본문" className="my-4 min-h-0 overflow-y-auto whitespace-pre-wrap text-sm leading-6 text-gray-700 dark:text-gray-300">
             {detail === 'terms' ? termsOfService : privacyPolicy}
           </div>
-          <button type="button" className={primaryClass} onClick={() => {
+          <button type="button" disabled={isSubmitting} className={primaryClass} onClick={() => {
             onChange({ target: { name: detail, checked: true } } as React.ChangeEvent<HTMLInputElement>);
             setDetail(null);
           }}>동의</button>
         </> : <>
           <div className="my-4 min-h-0 space-y-2 overflow-y-auto">
             <label className="flex min-h-12 items-center gap-3 border-b border-gray-200 dark:border-gray-700">
-              <input type="checkbox" checked={agreements.terms && agreements.privacy} onChange={onChangeAll} className="h-5 w-5 accent-black" /> 모두 동의
+              <input type="checkbox" disabled={isSubmitting} checked={agreements.terms && agreements.privacy} onChange={onChangeAll} className="h-5 w-5 accent-black" /> 모두 동의
             </label>
             {(['terms', 'privacy'] as const).map(name => <div key={name} className="flex min-h-12 items-center justify-between gap-2">
-              <label className="flex items-center gap-3"><input type="checkbox" aria-label={name === 'terms' ? '이용약관 동의' : '개인정보 처리방침 동의'} checked={agreements[name]} onChange={onChange} name={name} className="h-5 w-5 accent-black" />
+              <label className="flex items-center gap-3"><input type="checkbox" disabled={isSubmitting} aria-label={name === 'terms' ? '이용약관 동의' : '개인정보 처리방침 동의'} checked={agreements[name]} onChange={onChange} name={name} className="h-5 w-5 accent-black" />
                 {name === 'terms' ? '이용약관 동의' : '개인정보 처리방침 동의'} <span className="text-xs text-gray-500 dark:text-gray-400">필수</span></label>
-              <button ref={element => { detailButtons.current[name] = element; }} type="button" className={secondaryClass} aria-label={name === 'terms' ? '이용약관 보기' : '개인정보 처리방침 보기'} onClick={() => { detailTrigger.current = name; setDetail(name); }}>보기</button>
+              <button ref={element => { detailButtons.current[name] = element; }} type="button" disabled={isSubmitting} className={secondaryClass} aria-label={name === 'terms' ? '이용약관 보기' : '개인정보 처리방침 보기'} onClick={() => { detailTrigger.current = name; setDetail(name); }}>보기</button>
             </div>)}
             {(['terms', 'privacy'] as const).map(name => errors?.[name] && <p key={name} role="alert" className="text-sm text-red-500">{name === 'terms' ? '이용약관' : '개인정보 처리방침'}: {errors[name]}</p>)}
           </div>
-          <button type="button" className={`${primaryClass} shrink-0`} disabled={!agreements.terms || !agreements.privacy} onClick={onNext}>다음</button>
+          <button type="button" className={`${primaryClass} shrink-0`} disabled={isSubmitting || !agreements.terms || !agreements.privacy} onClick={onNext}>다음</button>
         </>}
       </section>
     </div>
@@ -167,6 +168,9 @@ function MobileView({
   const flowId = useRef<string | null>(null);
   const restoringSnapshot = useRef(!isEmailVerified && !initialEmailDraft && !resumeProgress);
   const editing = useRef<EditingState | null>(resumeProgress?.editing ?? null);
+  const historySteps = useRef<Step[]>([step]);
+  const historyIndex = useRef(0);
+  const recovering = useRef(false);
   const stepRef = useRef(step);
   stepRef.current = step;
 
@@ -174,7 +178,7 @@ function MobileView({
     const existing = window.history.state?.pikumeSignupFlow as string | undefined;
     const id = existing || window.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`;
     flowId.current = id;
-    window.history.replaceState({ ...window.history.state, pikumeSignupFlow: id }, '', window.location.href);
+    window.history.replaceState({ ...window.history.state, pikumeSignupFlow: id, pikumeSignupIndex: 0 }, '', window.location.href);
   }, []);
 
   const navigate = (target: Step, replace = false, preserveMessage = false) => {
@@ -185,7 +189,18 @@ function MobileView({
     const destination = safeStep(target);
     setStep(destination);
     if (typeof window !== 'undefined') {
-      const state = { ...window.history.state, pikumeSignupStep: destination };
+      const earlier = replace ? historySteps.current.lastIndexOf(destination, historyIndex.current - 1) : -1;
+      if (earlier >= 0 && !recovering.current) {
+        recovering.current = true;
+        window.history.go(earlier - historyIndex.current);
+        return;
+      }
+      if (replace) historySteps.current[historyIndex.current] = destination;
+      else {
+        historyIndex.current++;
+        historySteps.current = [...historySteps.current.slice(0, historyIndex.current), destination];
+      }
+      const state = { ...window.history.state, pikumeSignupStep: destination, pikumeSignupIndex: historyIndex.current };
       if (replace) window.history.replaceState(state, '', window.location.href);
       else window.history.pushState(state, '', window.location.href);
     }
@@ -216,6 +231,9 @@ function MobileView({
 
   useEffect(() => {
     const onPop = (event: PopStateEvent) => {
+      const index = event.state?.pikumeSignupIndex;
+      if (Number.isInteger(index) && index >= 0) historyIndex.current = index;
+      recovering.current = false;
       if (isSubmitting || isReservingNickname) {
         window.history.pushState({ ...event.state, pikumeSignupFlow: flowId.current, pikumeSignupStep: stepRef.current }, '', window.location.href);
         return;
@@ -425,6 +443,7 @@ function MobileView({
   }, [step, isEmailVerified, values.password, values.nickname, agreements, isReservationUncertain, nicknameReservationError, errors?.email]);
   useEffect(() => {
     if ((step === 'agreements' || step === 'character') && !isNicknameReserved) {
+      editing.current = null;
       setCompleted(previous => previous.filter(item => item !== 'nickname'));
       navigate('nickname', true, true);
     }
@@ -532,7 +551,7 @@ function MobileView({
             {isSendingVerification ? '전송 중...' : isLoading && step === 'character' ? '가입 중...' : step === 'character' ? '가입하기' : step === 'email' && (emailDraft.trim() !== values.email || (!isEmailVerified && !isVerificationSent)) ? '인증번호 받기' : '다음'}
           </button>}
       </footer>
-      {step === 'agreements' && <AgreementsSheet agreements={agreements} errors={errors} onChange={handleAgreementChange} onChangeAll={handleAgreeAllChange} onClose={back} onNext={() => finish('agreements')} />}
+      {step === 'agreements' && <AgreementsSheet agreements={agreements} errors={errors} isSubmitting={isSubmitting} onChange={handleAgreementChange} onChangeAll={handleAgreeAllChange} onClose={back} onNext={() => finish('agreements')} />}
     </section>
   );
 }

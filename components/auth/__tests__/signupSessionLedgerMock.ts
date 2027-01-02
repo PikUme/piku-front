@@ -7,8 +7,9 @@ export async function assertSessionCurrent(expected: AuthSession) {
     throw new AuthSessionChangedError();
 }
 
-export async function commitAuthSession(next: AuthSession, expected: AuthSession) {
+export async function commitAuthSession(next: AuthSession, expected: AuthSession, _verified = false, isCurrent: () => boolean = () => true) {
   await assertSessionCurrent(expected);
+  if (!isCurrent()) throw new AuthSessionChangedError();
   writeAuthSession(next);
 }
 

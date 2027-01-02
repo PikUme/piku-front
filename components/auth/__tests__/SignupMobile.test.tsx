@@ -681,4 +681,20 @@ it('모바일 가입 약관 오류는 해당 동의 화면으로 돌아가고 �
   expect(post.mock.calls.filter(([url]) => url === '/auth/signup/nickname-reservations')).toHaveLength(1);
 });
 
+
+it('약관 오류 복귀 후 닫기는 한 번에 이전 단계로 이동한다', async () => {
+  localStorage.clear();
+  window.history.replaceState({}, '', window.location.href);
+  await act(async () => render(<SignupClient />));
+  await toCharacter();
+  post.mockRejectedValueOnce({ response: { status: 400, data: {
+    type: 'about:blank', title: '입력 오류', status: 400, detail: '동의를 확인해주세요.',
+    instance: '/api/auth/signup', fieldErrors: { 'agreements.terms': '동의를 확인해주세요.' },
+  } } });
+  await click('가입하기');
+  await screen.findByRole('dialog');
+  await click('약관 닫기');
+  await screen.findByLabelText('닉네임');
+});
+
 });
