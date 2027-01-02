@@ -1,3 +1,31 @@
+// 단위 테스트에서는 세션 원장을 메모리의 현재 세션으로 대체한다.
+// 원장 자체의 트랜잭션은 별도 테스트에서 실제 구현을 사용한다.
+vi.mock('@/lib/auth/sessionLedger', async () => {
+  const sessions = await import('@/lib/auth/sessionCoordinator');
+  return {
+    hasSharedSessionLedger: () => true,
+    assertSessionCurrent: async () => {},
+    markLedgerLoggingOut: async () => {},
+    beginLoginSession: async () => {
+      const previous = sessions.getAuthSession();
+      const snapshot = previous.token ? { ...previous, uncertain: true, transitioning: true } : previous;
+      if (previous.token) sessions.writeAuthSession(snapshot);
+      return { previous: previous.token ? previous : null, snapshot };
+    },
+    commitAuthSession: async (next: import('@/lib/auth/sessionCoordinator').AuthSession) => sessions.writeAuthSession(next),
+    recordVerifiedSession: async (expected: import('@/lib/auth/sessionCoordinator').AuthSession) => expected,
+    verifyNotificationSession: async (expected: import('@/lib/auth/sessionCoordinator').AuthSession) => expected,
+    assertNotificationSession: async (expected: import('@/lib/auth/sessionCoordinator').AuthSession, userId: string) => {
+      const current = sessions.getAuthSession();
+      if (!sessions.sameSession(expected, current) || current.loggingOut || current.userId !== userId)
+        throw new sessions.AuthSessionChangedError();
+    },
+  };
+});
+vi.mock('@/lib/auth/verifyBearer', () => ({
+  BearerUserMismatchError: class extends Error {},
+  verifyBearerUser: vi.fn(async (_token: string, id?: string) => id ?? 'a'),
+}));
 import axios from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import api from '@/lib/api/api';
@@ -48,8 +76,8 @@ describe('인증 세션 교체', () => {
     vi.stubGlobal('window', { localStorage, location, dispatchEvent: vi.fn() });
     await expect(refreshAccessToken()).rejects.toThrow();
     expect(post).toHaveBeenCalledTimes(1);
-    expect(getAuthSession().token).toBeNull();
-    expect(location.href).toBe('/login');
+    expect(getAuthSession()).toMatchObject({ token: 'access-a', uncertain: true });
+    expect(location.href).toBe('');
   });
 
   it.each([500, 502, 503, 504])('서버 %s 이후 대기 요청과 복구 타이머는 구 쿠키를 재전송하지 않는다', async status => {
@@ -78,10 +106,10 @@ describe('인증 세션 교체', () => {
     vi.stubGlobal('window', { localStorage, location, dispatchEvent: vi.fn() });
     const adapter = vi.fn(async config => { throw { config, response: { status: 401 } }; });
     await expect(api.get('/auth/me', { adapter })).rejects.toThrow();
-    expect(adapter).toHaveBeenCalledTimes(1);
+    expect(adapter).not.toHaveBeenCalled();
     expect(post).toHaveBeenCalledTimes(1);
-    expect(getAuthSession().token).toBeNull();
-    expect(location.href).toBe('/login');
+    expect(getAuthSession()).toMatchObject({ token: 'access-a', uncertain: true });
+    expect(location.href).toBe('');
   });
 
   it('지연된 401은 같은 토큰 문자열의 새 세대를 한 번만 사용한다', async () => {

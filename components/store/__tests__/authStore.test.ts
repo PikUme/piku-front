@@ -1,3 +1,8 @@
+vi.mock('@/lib/auth/sessionLedger', async importOriginal => ({
+  ...await importOriginal<typeof import('@/lib/auth/sessionLedger')>(),
+  verifyNotificationSession: vi.fn(async session => session),
+  recordVerifiedSession: vi.fn(async session => session),
+}));
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { act } from '@testing-library/react';
 import useAuthStore from '../authStore';
@@ -78,6 +83,23 @@ describe('authStore login', () => {
     expect(useAuthStore.getState().authStatus).toBe('anonymous');
     expect(useAuthStore.getState().isLoggedIn).toBe(false);
     expect(useAuthStore.getState().user).toBeNull();
+  });
+
+  it('기존 로그인 복구 중 갱신 결과가 불명이면 자격을 보존하고 로그인 화면으로 수렴한다', async () => {
+    const { newAuthSession, writeAuthSession, getAuthSession } = await import('@/lib/auth/sessionCoordinator');
+    writeAuthSession(newAuthSession('access-a', 'a'));
+    getCurrentUserMock.mockImplementationOnce(async () => {
+      writeAuthSession({ ...getAuthSession(), uncertain: true, failureId: 'failed' });
+      throw { response: { status: 503 } };
+    });
+    vi.useFakeTimers();
+    try {
+      await act(async () => { await useAuthStore.getState().checkAuth(); });
+      expect(useAuthStore.getState().authStatus).toBe('anonymous');
+      expect(getAuthSession()).toMatchObject({ token: 'access-a', uncertain: true });
+      await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+      expect(getCurrentUserMock).toHaveBeenCalledTimes(1);
+    } finally { vi.useRealTimers(); }
   });
 
   it('토큰은 있지만 유저가 없으면 현재 사용자 API로 인증 상태를 복구한다', async () => {

@@ -142,9 +142,16 @@ export const getMonthlyDiaries = async (
   }
 };
 
-export const getDiaryById = async (diaryId: number): Promise<DiaryDetail> => {
+export const getDiaryById = async (
+  diaryId: number,
+  notificationDetail = false,
+  options?: { authenticated?: boolean; anonymousPublic?: boolean },
+): Promise<DiaryDetail> => {
   try {
-    const response = await api.get<DiaryDetail>(`/diary/${diaryId}`);
+    const response = await api.get<DiaryDetail>(`/diary/${diaryId}`, {
+      notificationDetail, ...(options?.authenticated ? { guardFreshAuth: true } : {}),
+      ...(options?.anonymousPublic ? { anonymousPublic: true } : {}),
+    });
     return response.data;
   } catch (error) {
     console.error('일기 상세 조회 API 오류:', error);

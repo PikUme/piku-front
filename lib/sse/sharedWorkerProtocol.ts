@@ -1,6 +1,7 @@
 import type { AuthSession } from '@/lib/auth/sessionCoordinator';
 
 export type SseTabToWorkerMessage =
+  | { type: 'PING'; clientId: string }
   | {
       type: 'CONNECT';
       clientId: string;
@@ -21,12 +22,14 @@ export type SseTabToWorkerMessage =
     }
   | {
       type: 'TOKEN_REFRESHED';
+      requestId?: number;
       session?: AuthSession;
       clientId: string;
       token: string;
     }
   | {
       type: 'TOKEN_REFRESH_FAILED';
+      requestId?: number;
       session?: AuthSession;
       clientId: string;
       hasAccessToken: boolean;
@@ -36,7 +39,11 @@ export type SseTabToWorkerMessage =
       clientId: string;
       sessionId: string;
       count: number;
+      expectedCount?: number;
+      changeId?: string;
     }
+  | { type: 'SUSPEND_SESSION'; clientId: string; session: AuthSession }
+  | { type: 'REFRESH_UNREAD_COUNT'; clientId: string; sessionId: string }
   | {
       type: 'DISCONNECT';
       clientId: string;
@@ -47,15 +54,21 @@ export type SseTabToWorkerMessage =
     };
 
 export type SseWorkerToTabMessage =
+  | { type: 'PORT_EXPIRED' }
+  | { type: 'PORT_REJECTED' }
+  | { type: 'READY' }
   | {
       type: 'SET_UNREAD_COUNT';
       count: number;
+      snapshot?: boolean;
+      changeId?: string;
     }
   | {
       type: 'INCREMENT_UNREAD_COUNT';
     }
   | {
       type: 'REQUEST_TOKEN_REFRESH';
+      requestId?: number;
       session?: AuthSession;
     }
   | {

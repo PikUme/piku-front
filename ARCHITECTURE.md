@@ -48,6 +48,8 @@
 - 앱 전역의 클라이언트 상태는 `Zustand`가 담당한다.
 - HTTP 요청은 `lib/api/api.ts`와 각 도메인별 `lib/api/*`를 통해 수행한다.
 - 인증 토큰과 재발급 흐름은 `lib/auth/tokenManager.ts`와 Axios 인터셉터가 함께 처리한다.
+- `lib/auth/sessionLedger.ts`는 IndexedDB 원장과 브라우저 사본을 대조한다. 쿠키 변경은 공통 잠금으로 직렬화하며, 공유 원장이 없으면 확인된 탭 세션만 사용한다. 로그인과 갱신 후보는 본인 조회로 확인한다.
+- 알림 조회와 SSE는 현재 세션 확인 이후에만 상태를 반영한다. PWA는 인증·알림의 민감 조회를 NetworkOnly로 처리하고 활성화 시 해당 구 캐시를 정리한다.
 - SSE 서버 연결은 `lib/sse`의 SharedWorker 경계가 소유하고, 화면 상태 반영은 각 탭의 `notificationStore`가 담당한다.
 
 대표 흐름:

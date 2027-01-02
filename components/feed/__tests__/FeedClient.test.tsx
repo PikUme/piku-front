@@ -223,6 +223,27 @@ describe('FeedClient', () => {
     vi.spyOn(window, 'alert').mockImplementation(() => {});
   });
 
+  it('기존 로그인 확인 중에는 피드를 요청하지 않고 확인 후 한 번 조회한다', async () => {
+    const { default: store } = await import('@/components/store/authStore');
+    const { newAuthSession, writeAuthSession } = await import('@/lib/auth/sessionCoordinator');
+    writeAuthSession(newAuthSession('token-a', 'a'));
+    store.setState({ authStatus: 'checking', isLoggedIn: false, user: null });
+    mockGetFeedCursor.mockResolvedValue(makeResponse([1], null, false));
+    const view = render(<FeedClient />);
+    try {
+      expect(screen.getByRole('status', { name: '피드를 불러오는 중' })).toBeInTheDocument();
+      expect(mockGetFeedCursor).not.toHaveBeenCalled();
+      await act(async () => {
+        store.setState({ authStatus: 'authenticated', isLoggedIn: true,
+          user: { id: 'a', email: 'a@example.test', nickname: 'a', avatar: '' } });
+      });
+      expect(await screen.findByTestId('feed-card-1')).toBeInTheDocument();
+      expect(mockGetFeedCursor).toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount(); store.setState({ authStatus: 'anonymous', isLoggedIn: false, user: null }); localStorage.clear();
+    }
+  });
+
   it('첫 로드 시 cursor 없이 최신순으로 요청한다', async () => {
     mockGetFeedCursor.mockResolvedValue(makeResponse([1, 2, 3], 'cursor-1', true));
 

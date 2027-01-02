@@ -25,6 +25,7 @@ import UserProfile from '@/components/common/UserProfile';
 import ProfileHoverCard from '@/components/feed/ProfileHoverCard';
 import AnonymousProfileIcon from '@/components/common/AnonymousProfileIcon';
 import { useDiaryShare } from '@/hooks/useDiaryShare';
+import { usePublicContentIdentity } from '@/hooks/usePublicContentIdentity';
 import DiaryShareButton from './DiaryShareButton';
 import DiaryShareDialog from './DiaryShareDialog';
 
@@ -43,6 +44,8 @@ const DiaryDetailClient = ({ diaryId }: DiaryDetailClientProps) => {
   const [isProfileHovering, setIsProfileHovering] = useState(false);
   const profileHoverTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const { user } = useAuthStore();
+  const contentIdentity = usePublicContentIdentity();
+  const resolvedIdentity = useRef<string | null>(null);
   const router = useRouter();
   const isDesktop = useMediaQuery({ query: '(min-width: 768px)' });
   const hasCurrentDiary = diary?.diaryId === diaryId;
@@ -55,14 +58,20 @@ const DiaryDetailClient = ({ diaryId }: DiaryDetailClientProps) => {
     let isCurrentRequest = true;
     setDiary(null);
     setIsLoading(true);
+    if (!contentIdentity) return () => { isCurrentRequest = false; };
     const fetchDiaryDetail = async () => {
       try {
-        const diaryData = await getDiaryById(diaryId);
+        const diaryData = contentIdentity === 'anonymous-fallback'
+          ? await getDiaryById(diaryId, false, { anonymousPublic: true })
+          : await getDiaryById(diaryId);
         if (isCurrentRequest) setDiary(diaryData);
       } catch (error) {
         // setErrorMessage(getApiErrorMessage(error, '일기를 찾을 수 없습니다.'));
       } finally {
-        if (isCurrentRequest) setIsLoading(false);
+        if (isCurrentRequest) {
+          resolvedIdentity.current = diaryId + ':' + contentIdentity;
+          setIsLoading(false);
+        }
       }
     };
 
@@ -70,7 +79,7 @@ const DiaryDetailClient = ({ diaryId }: DiaryDetailClientProps) => {
     return () => {
       isCurrentRequest = false;
     };
-  }, [diaryId]);
+  }, [diaryId, contentIdentity]);
 
   const openCommentModal = () => {
     setIsCommentModalOpen(true);
@@ -157,7 +166,7 @@ const DiaryDetailClient = ({ diaryId }: DiaryDetailClientProps) => {
     return content.length > 100 && !isContentExpanded;
   };
 
-  if (isLoading) {
+  if (isLoading || !contentIdentity || resolvedIdentity.current !== diaryId + ':' + contentIdentity) {
     return (
       <div className="flex justify-center items-center min-h-screen">
         <p>일기를 불러오는 중...</p>

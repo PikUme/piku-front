@@ -1,8 +1,10 @@
+import { legacyFingerprint } from '@/lib/auth/legacyFingerprint';
+import { assertNotificationSession, assertSessionCurrent } from '@/lib/auth/sessionLedger';
 import { hasProblemType } from '@/lib/utils/apiError';
 // api.ts
 import axios, { AxiosError, AxiosHeaders, type AxiosRequestConfig, InternalAxiosRequestConfig } from 'axios';
 import { getServerURL } from '@/lib/utils/url';
-import { getAuthSession, sameSession, type AuthSession } from '@/lib/auth/sessionCoordinator';
+import { getAuthSession, sameSession, withAuthCookieLock, type AuthSession } from '@/lib/auth/sessionCoordinator';
 import { invalidateStaleDiaryIdentity } from '@/lib/auth/diaryAccountIdentity';
 import { safeAxiosError } from '@/lib/auth/safeAxiosError';
 import {
@@ -21,6 +23,8 @@ declare module 'axios' {
     requireStoredDiaryUser?: boolean;
     authSession?: Omit<AuthSession, 'token'>;
     skipAuthRefresh?: boolean;
+    notificationDetail?: boolean;
+    anonymousPublic?: boolean;
   }
 }
 
@@ -40,6 +44,61 @@ const applyRequestSession = (config: InternalAxiosRequestConfig, session: AuthSe
 };
 
 const safeError = safeAxiosError;
+
+// 원장 확인과 정상 갱신이 겹치면 같은 로그인만 잠금 해제 후 다시 확인한다.
+const validateSessionAcrossRefresh = async (
+  expected: AuthSession, allowUnrecorded: boolean, notificationUserId?: string,
+): Promise<AuthSession> => {
+  let candidate = getAuthSession();
+  for (let attempt = 0; attempt < 4; attempt++) {
+    if (!sameSession(expected, candidate) || candidate.loggingOut || candidate.transitioning ||
+        candidate.failureId || candidate.verificationPending ||
+        (expected.userId && candidate.userId !== expected.userId) ||
+        candidate.revision < expected.revision ||
+        (candidate.revision === expected.revision && candidate.token !== expected.token))
+      throw new axios.CanceledError();
+    if (candidate.uncertain) {
+      await withAuthCookieLock(async () => {});
+      const latest = getAuthSession();
+      if (latest.uncertain && latest.revision === candidate.revision && latest.token === candidate.token)
+        throw new axios.CanceledError();
+      candidate = latest;
+      continue;
+    }
+    try {
+      if (notificationUserId) await assertNotificationSession(candidate, notificationUserId);
+      else await assertSessionCurrent(candidate, allowUnrecorded);
+    } catch {
+      const latest = getAuthSession();
+      if (latest.id === candidate.id && latest.revision === candidate.revision &&
+          latest.token === candidate.token && !latest.uncertain) throw new axios.CanceledError();
+      candidate = latest;
+      continue;
+    }
+    const latest = getAuthSession();
+    if (latest.id === candidate.id && latest.revision === candidate.revision &&
+        latest.token === candidate.token && !latest.uncertain && !latest.loggingOut &&
+        !latest.transitioning && !latest.failureId && !latest.verificationPending) return latest;
+    candidate = latest;
+  }
+  throw new axios.CanceledError();
+};
+
+// 공개 화면에서 실제 사용하는 경로와 메서드만 익명 요청으로 전환할 수 있다.
+const isPublicRequest = (config: InternalAxiosRequestConfig) => {
+  if (config.notificationDetail || config.guardFreshAuth || config.expectedUserId !== undefined ||
+      config.expectedDeviceId !== undefined || typeof config.url !== 'string') return false;
+  const path = config.url.split('?')[0];
+  const method = config.method?.toLowerCase();
+  if (method === 'post') {
+    return ['/auth/signup/nickname-reservations', '/auth/send-verification/sign-up',
+      '/auth/send-verification/password-reset', '/auth/verify-code', '/auth/password-reset'].includes(path);
+  }
+  if (method !== 'get') return false;
+  return ['/auth/email', '/auth/email-domains', '/characters/fixed', '/search', '/diary', '/comments'].includes(path) ||
+    /^\/diary\/\d+$/.test(path) || /^\/comments\/\d+\/replies$/.test(path) ||
+    /^\/users\/[^/]+\/profile-preview$/.test(path);
+};
 
 export class DiaryAccountChangedError extends Error {
   constructor() {
@@ -85,6 +144,7 @@ const verifyRequestAccount = async (
   try {
     const response = await axios.get(`${getServerURL()}/auth/me`, {
       withCredentials: true,
+      params: { __pikuFresh: globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}` },
       headers: { Authorization: `Bearer ${token}`, 'Cache-Control': 'no-cache, no-store' },
     });
     const current = getAuthSession();
@@ -140,8 +200,8 @@ const api = axios.create({
 });
 
 // 비동기 인터셉터가 실행되기 전에 호출 시점의 세션을 고정한다.
-const captureRequestSession = (url: string | undefined, config: AxiosRequestConfig = {}): AxiosRequestConfig => {
-  if (typeof window === 'undefined' || config.authSession || url === '/auth/login' || url === '/auth/signup') return config;
+const captureRequestSession = (config: AxiosRequestConfig = {}): AxiosRequestConfig => {
+  if (typeof window === 'undefined' || config.authSession) return config;
   const { token, ...authSession } = getAuthSession();
   const headers = AxiosHeaders.concat(config.headers as Parameters<typeof AxiosHeaders.from>[0]);
   if (token && !headers.has('Authorization')) headers.set('Authorization', `Bearer ${token}`);
@@ -151,25 +211,25 @@ const captureRequestSession = (url: string | undefined, config: AxiosRequestConf
 for (const method of ['get', 'delete', 'head', 'options'] as const) {
   const request = api[method].bind(api);
   api[method] = ((url: string, config?: AxiosRequestConfig) =>
-    request(url, captureRequestSession(url, config))) as typeof api[typeof method];
+    request(url, captureRequestSession(config))) as typeof api[typeof method];
 }
 for (const method of ['post', 'put', 'patch', 'postForm', 'putForm', 'patchForm'] as const) {
   const request = api[method].bind(api);
   api[method] = ((url: string, data?: unknown, config?: AxiosRequestConfig) =>
-    request(url, data, captureRequestSession(url, config))) as typeof api[typeof method];
+    request(url, data, captureRequestSession(config))) as typeof api[typeof method];
 }
 const request = api.request.bind(api);
 api.request = ((config: AxiosRequestConfig | string, options?: AxiosRequestConfig) => {
-  if (typeof config === 'string') return request(captureRequestSession(config, { ...options, url: config }));
-  return request(captureRequestSession(config.url, config));
+  if (typeof config === 'string') return request(captureRequestSession({ ...options, url: config }));
+  return request(captureRequestSession(config));
 }) as typeof api.request;
 
 const guardedApi = new Proxy(api, {
   apply: (_target, _thisArg, args: [AxiosRequestConfig | string, AxiosRequestConfig?]) => {
     const [config, options] = args;
     return typeof config === 'string'
-      ? api(config, captureRequestSession(config, options))
-      : api(captureRequestSession(config.url, config));
+      ? api(config, captureRequestSession(options))
+      : api(captureRequestSession(config));
   },
 });
 
@@ -186,31 +246,68 @@ api.interceptors.request.use(async config => {
   }
 
   // 로그인, 회원가입 요청의 경우 토큰을 헤더에 추가하지 않음
-  if (config.url === '/auth/login' || config.url === '/auth/signup') {
+  if (config.method?.toLowerCase() === 'post' &&
+      (config.url === '/auth/login' || config.url === '/auth/signup')) {
+    delete config.authSession;
+    delete config.headers.Authorization;
     return config;
   }
 
-  const session = getAuthSession();
+  if (config.authSession?.id === 'legacy')
+    config.authSession.legacySourceFingerprint = await legacyFingerprint(requestSession(config)?.token ?? null);
+  let session = getAuthSession();
+  // 로그아웃 대기 중에도 공개 요청은 익명으로 보낸다.
+  const publicRequest = isPublicRequest(config);
+  const anonymousPublicRequest = () => {
+    delete config.authSession;
+    delete config.headers.Authorization;
+    config.skipAuthRefresh = true;
+    return config;
+  };
+  const endedUncertain = (current: typeof session) => current.uncertain &&
+    (current.transitioning || current.failureId || current.verificationPending);
+  if ((session.loggingOut || endedUncertain(session)) && publicRequest) return anonymousPublicRequest();
+  if (session.uncertain && config.url !== '/auth/logout') {
+    if (session.transitioning || session.failureId || session.verificationPending) throw new axios.CanceledError();
+    const before = requestSession(config) ?? session;
+    await withAuthCookieLock(async () => {});
+    session = getAuthSession();
+    if (!sameSession(before, session)) throw new axios.CanceledError();
+    // 잠금이 풀린 뒤에도 불확실하면 종료된 갱신으로 보고 공개 요청만 익명으로 보낸다.
+    if ((session.loggingOut || session.uncertain) && publicRequest) return anonymousPublicRequest();
+    if (session.uncertain || session.transitioning || session.failureId || session.verificationPending)
+      throw new axios.CanceledError();
+  }
+  if (config.anonymousPublic && publicRequest) return anonymousPublicRequest();
+  if (session.token && config.authSession) {
+    try {
+      if (config.url === '/auth/logout') await assertSessionCurrent(session, true);
+      else session = await validateSessionAcrossRefresh(session, config.url === '/auth/me');
+    } catch {
+      // 기존 로그인 이행 중 원장이 없거나 익명으로 수렴한 경우 공개 경로만 익명으로 허용한다.
+      if (publicRequest) {
+        const { default: useAuthStore } = await import('@/components/store/authStore');
+        const status = useAuthStore.getState().authStatus;
+        if (status === 'anonymous' || status === 'checking') return anonymousPublicRequest();
+      }
+      throw new axios.CanceledError();
+    }
+  }
   if (hasMismatchedTokenOwner(session)) {
     if (!session.loggingOut) await handleAuthFailure(session);
     throw new axios.CanceledError();
   }
   if (config.expectedDeviceId && localStorage.getItem('deviceId') !== config.expectedDeviceId) throw new axios.CanceledError();
   if (session.loggingOut && !config.skipAuthRefresh) {
-    const publicAuth = typeof config.url === 'string' && (
-      ['/auth/email-domains', '/auth/send-verification/sign-up', '/auth/send-verification/password-reset',
-        '/auth/verify-code', '/auth/password-reset'].includes(config.url)
-    );
-    const publicFeed = config.url === '/diary' && config.method?.toLowerCase() === 'get';
-    if ((!config.authSession || sameSession(requestSession(config)!, session)) && (publicAuth || publicFeed)) {
-      delete config.authSession;
-      delete config.headers.Authorization;
-      config.skipAuthRefresh = true;
-      return config;
-    }
     throw new axios.CanceledError();
   }
-  if (config.authSession && !sameSession(requestSession(config)!, session)) throw new axios.CanceledError();
+  if (config.authSession) {
+    const expected = requestSession(config)!;
+    if (!sameSession(expected, session) ||
+        ((config as InternalAxiosRequestConfig & { _retry?: boolean })._retry &&
+          (expected.revision !== session.revision || expected.token !== session.token)))
+      throw new axios.CanceledError();
+  }
   let token = session.token;
   if (config.guardFreshAuth && config.url === '/auth/logout') {
     const expectedAuthorization = config.headers.Authorization || undefined;
@@ -218,6 +315,21 @@ api.interceptors.request.use(async config => {
     if (expectedAuthorization !== currentAuthorization) throw new axios.CanceledError();
   }
   applyRequestSession(config, session);
+  const notificationRequest = config.notificationDetail ||
+    (typeof config.url === 'string' && /^\/sse(?:\/|$)/.test(config.url));
+  if (notificationRequest) {
+    if (!session.userId) throw new axios.CanceledError();
+    session = await validateSessionAcrossRefresh(session, false, session.userId);
+    applyRequestSession(config, session);
+    token = session.token;
+  }
+  if (typeof config.url === 'string' && config.method?.toLowerCase() === 'get' &&
+      (/^\/auth\/me$/.test(config.url) || /^\/sse\/(notifications|subscribe)$/.test(config.url) ||
+       (config.notificationDetail && /^\/diary\/\d+$/.test(config.url)))) {
+    config.params = { ...config.params, __pikuFresh: globalThis.crypto?.randomUUID?.() ??
+      `${Date.now()}-${Math.random().toString(36).slice(2)}` };
+    config.headers['Cache-Control'] = 'no-cache, no-store';
+  }
   if (config.expectedUserId !== undefined) {
     config.requireStoredDiaryUser ??= storedDiaryUserId() !== undefined;
     const retry = (config as InternalAxiosRequestConfig & { _retry?: boolean })._retry;
@@ -246,14 +358,37 @@ const isStaleFreshRequest = (config?: InternalAxiosRequestConfig) => {
 
 api.interceptors.response.use(
   async response => {
-    const current = getAuthSession();
+    if (response.config.authSession?.id === 'legacy')
+      response.config.authSession.legacySourceFingerprint = await legacyFingerprint(requestSession(response.config)?.token ?? null);
+    let current = getAuthSession();
+    // 확정된 일기 작성 응답은 계정 전환 뒤에도 날짜 초안 정리에 전달한다.
     const sentDiaryCreated = response.config.method?.toLowerCase() === 'post' &&
-      response.config.url === '/diary' && response.config.expectedUserId && response.status === 201;
+      response.config.url === '/diary' && Boolean(response.config.expectedUserId) && response.status === 201;
+    // 정상 갱신 중 도착한 응답은 잠금 해제 후 같은 로그인인지 확인한다.
+    const sentSession = requestSession(response.config);
+    if (!sentDiaryCreated && current.uncertain && !current.transitioning && !current.failureId && sentSession &&
+        sameSession(sentSession, current) && response.config.url !== '/auth/logout') {
+      await withAuthCookieLock(async () => {});
+      current = getAuthSession();
+    }
+    if ((current.uncertain || current.transitioning || current.failureId) && response.config.authSession &&
+        response.config.url !== '/auth/logout' && !sentDiaryCreated) throw new axios.CanceledError();
     // 로그아웃 전에 보낸 일반 요청은 화면의 인증 상태를 복원할 수 없다.
     if (current.loggingOut && response.config.authSession && response.config.url !== '/auth/logout' && !sentDiaryCreated)
       throw new axios.CanceledError();
-    if (isStaleFreshRequest(response.config) ||
-        (!response.config.expectedUserId && response.config.authSession &&
+    if (current.token && response.config.authSession && response.config.url !== '/auth/logout' && !sentDiaryCreated) {
+      current = await validateSessionAcrossRefresh(sentSession ?? current, response.config.url === '/auth/me',
+        response.config.notificationDetail || /^\/sse(?:\/|$)/.test(response.config.url ?? '')
+          ? sentSession?.userId : undefined);
+    }
+    if (response.config.notificationDetail ||
+        (typeof response.config.url === 'string' && /^\/sse(?:\/|$)/.test(response.config.url))) {
+      const expected = requestSession(response.config);
+      if (!expected?.userId || !sameSession(expected, current)) throw new axios.CanceledError();
+      current = await validateSessionAcrossRefresh(expected, false, expected.userId);
+    }
+    if ((!sentDiaryCreated && isStaleFreshRequest(response.config)) ||
+        (!sentDiaryCreated && response.config.authSession &&
           !sameSession(requestSession(response.config)!, getAuthSession()))) throw new axios.CanceledError();
     if (response.config.guardFreshAuth && response.config.url === '/auth/me' && response.status === 200) {
       const id = response.data?.user?.id;
@@ -269,6 +404,8 @@ api.interceptors.response.use(
     const originalRequest = error.config as InternalAxiosRequestConfig & {
       _retry?: boolean;
     };
+    if (originalRequest?.authSession?.id === 'legacy')
+      originalRequest.authSession.legacySourceFingerprint = await legacyFingerprint(requestSession(originalRequest)?.token ?? null);
 
     // 이미 전송한 일기의 확정 중복은 이전 계정의 날짜 초안 정리에 전달한다.
     const sentDiaryConflict = originalRequest?.method?.toLowerCase() === 'post' &&
@@ -281,6 +418,15 @@ api.interceptors.response.use(
         (originalRequest?.authSession && !sameSession(requestSession(originalRequest)!, getAuthSession()))) {
       return Promise.reject(new axios.CanceledError());
     }
+
+    let active = getAuthSession();
+    if (originalRequest?.authSession && active.uncertain && !active.transitioning && !active.failureId &&
+        !originalRequest.skipAuthRefresh && sameSession(requestSession(originalRequest)!, active)) {
+      await withAuthCookieLock(async () => {});
+      active = getAuthSession();
+    }
+    if (originalRequest?.authSession && (active.uncertain || active.transitioning || active.failureId))
+      return Promise.reject(new axios.CanceledError());
 
     if (originalRequest?.expectedUserId && diarySessionEnded(originalRequest)) {
       return Promise.reject(new axios.CanceledError());
@@ -305,14 +451,15 @@ api.interceptors.response.use(
         // tokenManager가 중복 요청 방지 및 토큰 갱신을 처리
         const newAccessToken = await refreshAccessToken(requestSession(originalRequest));
         // 재발급은 공유되지만 취소된 원 요청은 다시 보내지 않는다.
-        if (originalRequest.signal?.aborted || !sameSession(requestSession(originalRequest)!, getAuthSession())) {
+        const retrySession = getAuthSession();
+        if (originalRequest.signal?.aborted || !sameSession(requestSession(originalRequest)!, retrySession) ||
+            retrySession.token !== newAccessToken || retrySession.uncertain || retrySession.loggingOut ||
+            retrySession.transitioning || retrySession.failureId) {
           return Promise.reject(new axios.CanceledError());
         }
 
         // 새로 발급받은 토큰으로 원래 요청의 헤더를 수정
-        if (originalRequest.headers) {
-          originalRequest.headers.Authorization = `Bearer ${newAccessToken}`;
-        }
+        applyRequestSession(originalRequest, retrySession);
 
         // 원래 요청을 다시 시도
         return api(originalRequest);

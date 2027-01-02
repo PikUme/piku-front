@@ -6,7 +6,7 @@ import useNotificationStore from '../store/notificationStore';
 import { useHeaderVisibility } from '@/hooks/useHeaderVisibility';
 
 const MobileHeader = () => {
-  const { unreadCount } = useNotificationStore();
+  const { unreadCount, notificationVisible } = useNotificationStore();
   const isHeaderVisible = useHeaderVisibility();
 
   return (
@@ -20,7 +20,7 @@ const MobileHeader = () => {
       </Link>
       <Link href="/notifications" className="relative p-1">
         <Bell className="w-6 h-6" />
-        {unreadCount > 0 && (
+        {notificationVisible !== false && unreadCount > 0 && (
           <span className="absolute -top-1 -right-1 flex h-5 min-w-[1.25rem] items-center justify-center rounded-full bg-red-500 px-1 text-xs text-white">
             {unreadCount > 99 ? '99+' : unreadCount}
           </span>

@@ -1,5 +1,8 @@
 import type { NextConfig } from "next";
 
+const apiBase = process.env.NEXT_PUBLIC_SERVER_URL || 'http://localhost:8080/api';
+const apiUrl = new URL(apiBase);
+const apiPrefix = apiUrl.pathname.replace(/\/$/, '');
 const withPWA = require('next-pwa')({
   dest: 'public',
   register: true,
@@ -19,6 +22,13 @@ const withPWA = require('next-pwa')({
     /service-worker\.js$/               // 서비스 워커 JS 파일 제외 (중복 방지)
   ],
   runtimeCaching: [
+    {
+      urlPattern: new RegExp('^' + (apiUrl.origin + apiPrefix).replace(/[.*+?^\${}()|[\]\\]/g, '\\$&') +
+        '/(?:auth/me|sse/(?:notifications|subscribe))(?:\\?|$)|^' +
+        (apiUrl.origin + apiPrefix).replace(/[.*+?^\${}()|[\]\\]/g, '\\$&') +
+        '/diary/\\d+\\?(?=[^#]*__pikuFresh=)'),
+      handler: 'NetworkOnly',
+    },
     {
       urlPattern: ({ request, url }: { request: Request; url: URL }) =>
         request.method === 'GET' &&
@@ -88,6 +98,10 @@ const withPWA = require('next-pwa')({
 });
 
 const nextConfig: NextConfig = {
+  webpack(config, { webpack }) {
+    config.plugins.push(new webpack.DefinePlugin({ __PIKU_API_BASE__: JSON.stringify(apiBase) }));
+    return config;
+  },
   images: {
     unoptimized: true,
     remotePatterns: [

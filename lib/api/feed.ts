@@ -7,6 +7,7 @@ export const getFeedCursor = async (
   cursor?: string | null,
   limit = 20,
   sort: FeedSortMode = 'recommended',
+  anonymousPublic = false,
 ): Promise<CursorPage<FeedDiary>> => {
   const params: Record<string, unknown> = { limit };
   if (cursor != null) {
@@ -15,6 +16,6 @@ export const getFeedCursor = async (
   if (sort !== 'recommended') {
     params.sort = sort;
   }
-  const response = await api.get<CursorPage<FeedDiary>>('/diary', { params });
+  const response = await api.get<CursorPage<FeedDiary>>('/diary', { params, ...(anonymousPublic ? { anonymousPublic: true } : {}) });
   return response.data;
 };
