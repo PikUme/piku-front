@@ -224,13 +224,15 @@ describe('createSseSharedWorkerController', () => {
 
     controller.connectPort(firstPort);
     controller.connectPort(secondPort);
-    connect(firstPort, 'tab-1');
-    connect(secondPort, 'tab-2');
+    const session = { id: 'a', revision: 0, token: 'access' };
+    firstPort.receive({ type: 'CONNECT', clientId: 'tab-1', token: 'access', serverUrl: '/api', session });
+    secondPort.receive({ type: 'CONNECT', clientId: 'tab-2', token: 'access', serverUrl: '/api', session });
     eventSources[0].onmessage?.({ data: '5' });
 
     secondPort.receive({
       type: 'UNREAD_COUNT_CHANGED',
       clientId: 'tab-2',
+      sessionId: 'a',
       count: 2,
     });
 
@@ -244,7 +246,7 @@ describe('createSseSharedWorkerController', () => {
     });
 
     controller.connectPort(latePort);
-    connect(latePort, 'tab-3');
+    latePort.receive({ type: 'CONNECT', clientId: 'tab-3', token: 'access', serverUrl: '/api', session });
 
     expect(latePort.postMessage).toHaveBeenCalledWith({
       type: 'SET_UNREAD_COUNT',
@@ -346,6 +348,38 @@ it('로그아웃 시작 시 연결을 닫고 이전 탭과 갱신 응답으로 �
     expect(sources[1].options.headers?.Authorization).toBe('Bearer new-account');
     sources[0].onmessage?.({ data: '99' });
     expect(b.postMessage).not.toHaveBeenCalledWith({ type: 'SET_UNREAD_COUNT', count: 99 });
+  } finally {
+    a.receive({ type: 'DISCONNECT', clientId: 'a' });
+    b.receive({ type: 'DISCONNECT', clientId: 'b' });
+    vi.useRealTimers();
+  }
+});
+
+it('새 세션 연결 후 지연된 이전 배지 메시지와 로그아웃 중 변경을 무시한다', () => {
+  const sources: MockEventSource[] = [];
+  const controller = createSseSharedWorkerController({ createEventSource: (url, options) => {
+    const source = new MockEventSource(url, options);
+    sources.push(source);
+    return source;
+  } });
+  const a = new MockPort(), b = new MockPort();
+  const old = { id: 'a', generation: 1, revision: 0, token: 'a-token' };
+  const next = { id: 'b', generation: 2, revision: 0, token: 'b-token' };
+  try {
+    controller.connectPort(a); controller.connectPort(b);
+    a.receive({ type: 'CONNECT', clientId: 'a', token: old.token, serverUrl: '/api', session: old });
+    b.receive({ type: 'CONNECT', clientId: 'b', token: old.token, serverUrl: '/api', session: old });
+    b.receive({ type: 'SESSION_CHANGED', clientId: 'b', session: next });
+    sources[1].onmessage?.({ data: '13' });
+    b.postMessage.mockClear();
+    a.receive({ type: 'UNREAD_COUNT_CHANGED', clientId: 'a', sessionId: 'a', count: 4 });
+    expect(b.postMessage).not.toHaveBeenCalled();
+    a.receive({ type: 'UNREAD_COUNT_CHANGED', clientId: 'a', sessionId: 'b', count: 12 });
+    expect(b.postMessage).toHaveBeenCalledWith({ type: 'SET_UNREAD_COUNT', count: 12 });
+    b.receive({ type: 'SESSION_CHANGED', clientId: 'b', session: { ...next, loggingOut: true } });
+    b.postMessage.mockClear();
+    a.receive({ type: 'UNREAD_COUNT_CHANGED', clientId: 'a', sessionId: 'b', count: 2 });
+    expect(b.postMessage).not.toHaveBeenCalled();
   } finally {
     a.receive({ type: 'DISCONNECT', clientId: 'a' });
     b.receive({ type: 'DISCONNECT', clientId: 'b' });

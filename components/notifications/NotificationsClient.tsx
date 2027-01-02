@@ -21,7 +21,7 @@ import { Trash2, Loader2, Check } from 'lucide-react';
 import useNotificationStore from '../store/notificationStore';
 import useAuthStore from '../store/authStore';
 import AnonymousProfileIcon from '@/components/common/AnonymousProfileIcon';
-import { getAuthSession, sameSession } from '@/lib/auth/sessionCoordinator';
+import { getAuthSession, sameSession, type AuthSession } from '@/lib/auth/sessionCoordinator';
 import { publishUnreadCountToSseWorker } from '@/lib/sse/sseSharedWorkerClient';
 
 const RESOURCE_NOT_FOUND =
@@ -76,20 +76,32 @@ const NotificationsClient = () => {
 
   const notifications = data?.pages.flatMap((page) => page.content) || [];
 
-  const publishCurrentUnreadCount = () => {
-    publishUnreadCountToSseWorker(useNotificationStore.getState().unreadCount);
+  const publishCurrentUnreadCount = (session: AuthSession) => {
+    publishUnreadCountToSseWorker(useNotificationStore.getState().unreadCount, session.id);
+  };
+
+  const isCurrentSession = (session: AuthSession) => {
+    const current = getAuthSession();
+    return mountedRef.current && !current.loggingOut && sameSession(session, current);
+  };
+  const requireCurrentSession = (session: AuthSession) => {
+    if (!isCurrentSession(session)) throw new Error('인증 세션이 변경되었습니다.');
   };
 
   const readMutation = useMutation({
-    mutationFn: markNotificationAsRead,
-    onSuccess: () => {
+    mutationFn: async ({ id, session }: { id: number; session: AuthSession }) => {
+      requireCurrentSession(session);
+      await markNotificationAsRead(id);
+    },
+    onSuccess: (_result, { session }) => {
+      if (!isCurrentSession(session)) return;
       queryClient.invalidateQueries({ queryKey: ['notifications'] });
     },
   });
 
   const readAllMutation = useMutation({
-    mutationFn: async () => {
-      const session = getAuthSession();
+    mutationFn: async (session: AuthSession) => {
+      requireCurrentSession(session);
       await markAllNotificationsAsRead();
       return session;
     },
@@ -97,13 +109,17 @@ const NotificationsClient = () => {
       if (!mountedRef.current || getAuthSession().loggingOut || !sameSession(session, getAuthSession())) return;
       queryClient.invalidateQueries({ queryKey: ['notifications'] });
       setUnreadCount(0);
-      publishUnreadCountToSseWorker(0);
+      publishUnreadCountToSseWorker(0, session.id);
     },
   });
 
   const deleteMutation = useMutation({
-    mutationFn: deleteNotification,
-    onSuccess: () => {
+    mutationFn: async ({ id, session }: { id: number; session: AuthSession }) => {
+      requireCurrentSession(session);
+      await deleteNotification(id);
+    },
+    onSuccess: (_result, { session }) => {
+      if (!isCurrentSession(session)) return;
       queryClient.invalidateQueries({ queryKey: ['notifications'] });
     },
   });
@@ -127,10 +143,10 @@ const NotificationsClient = () => {
     if (!isCurrent()) return;
     if (!notification.isRead) {
       try {
-        await readMutation.mutateAsync(notification.id);
+        await readMutation.mutateAsync({ id: notification.id, session });
         if (!isCurrent()) return;
         decrementUnreadCount();
-        publishCurrentUnreadCount();
+        publishCurrentUnreadCount(session);
       } catch (error) {
         if (!isCurrent()) return;
         if (hasProblemType(error, RESOURCE_NOT_FOUND)) {
@@ -204,12 +220,12 @@ const NotificationsClient = () => {
     e.stopPropagation();
     const session = getAuthSession();
     const isCurrent = () => mountedRef.current && !getAuthSession().loggingOut && sameSession(session, getAuthSession());
-    deleteMutation.mutate(notification.id, {
+    deleteMutation.mutate({ id: notification.id, session }, {
       onSuccess: () => {
         if (!isCurrent()) return;
         if (!notification.isRead) {
           decrementUnreadCount();
-          publishCurrentUnreadCount();
+          publishCurrentUnreadCount(session);
         }
       },
       onError: (error) => {
@@ -225,7 +241,7 @@ const NotificationsClient = () => {
   };
 
   const handleMarkAllAsRead = () => {
-    readAllMutation.mutate();
+    readAllMutation.mutate(getAuthSession());
   };
 
   // Intersection Observer를 사용한 무한스크롤

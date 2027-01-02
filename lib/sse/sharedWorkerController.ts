@@ -339,6 +339,8 @@ export const createSseSharedWorkerController = ({
         broadcast({ type: 'AUTH_FAILED' });
         break;
       case 'UNREAD_COUNT_CHANGED':
+        if (!session || session.loggingOut || message.sessionId !== session.id ||
+            state?.clientId !== message.clientId) break;
         applyUnreadCount(message.count);
         break;
       case 'DISCONNECT':

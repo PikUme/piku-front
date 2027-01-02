@@ -46,7 +46,7 @@ const postToActiveWorker = (message: SseTabToWorkerMessage) => {
   activePort?.postMessage(message);
 };
 
-export const publishUnreadCountToSseWorker = (count: number) => {
+export const publishUnreadCountToSseWorker = (count: number, sessionId: string) => {
   if (!activeClientId) {
     return;
   }
@@ -54,6 +54,7 @@ export const publishUnreadCountToSseWorker = (count: number) => {
   postToActiveWorker({
     type: 'UNREAD_COUNT_CHANGED',
     clientId: activeClientId,
+    sessionId,
     count,
   });
 };

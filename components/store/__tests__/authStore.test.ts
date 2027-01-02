@@ -232,3 +232,32 @@ it('로그아웃과 계정 전환은 알림 수를 지우고 같은 계정 갱�
   expect(notifications.getState().unreadCount).toBe(0);
   localStorage.clear();
 });
+
+it('이전 사용자 복구 중 새 세션이 저장되면 성공 응답 뒤 현재 사용자를 다시 확인한다', async () => {
+  const { newAuthSession, writeAuthSession } = await import('@/lib/auth/sessionCoordinator');
+  const b = { id: 'b', email: 'b@example.test', nickname: 'b', avatar: '' };
+  localStorage.clear();
+  useAuthStore.setState({ authStatus: 'checking', isLoggedIn: false, user: null });
+  writeAuthSession(newAuthSession('token-a', 'a'));
+  let finish!: (user: typeof b) => void;
+  getCurrentUserMock.mockReset()
+    .mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+    .mockResolvedValue(b);
+  const old = useAuthStore.getState().checkAuth();
+  await vi.waitFor(() => expect(getCurrentUserMock).toHaveBeenCalledTimes(1));
+  const previous = localStorage.getItem('piku-auth-session-v1');
+  writeAuthSession(newAuthSession('token-b', 'b'));
+  localStorage.removeItem('auth-storage');
+  window.dispatchEvent(new StorageEvent('storage', {
+    key: 'piku-auth-session-v1', oldValue: previous, newValue: localStorage.getItem('piku-auth-session-v1'),
+  }));
+  window.dispatchEvent(new StorageEvent('storage', { key: 'auth-storage', newValue: null }));
+  const latest = useAuthStore.getState().checkAuth();
+  finish(b);
+  await old;
+  await latest;
+  await vi.waitFor(() => expect(useAuthStore.getState().user?.id).toBe('b'));
+  expect(useAuthStore.getState().authStatus).toBe('authenticated');
+  expect(getCurrentUserMock).toHaveBeenCalledTimes(2);
+  localStorage.clear();
+});

@@ -34,6 +34,7 @@ export type SseTabToWorkerMessage =
   | {
       type: 'UNREAD_COUNT_CHANGED';
       clientId: string;
+      sessionId: string;
       count: number;
     }
   | {

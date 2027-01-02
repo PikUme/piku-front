@@ -223,7 +223,7 @@ describe('NotificationsClient', () => {
       expect(mockMarkNotificationAsRead).toHaveBeenCalledWith(1);
       expect(mockDecrementUnreadCount).toHaveBeenCalledTimes(1);
     });
-    expect(mockPublishUnreadCountToSseWorker).toHaveBeenCalledWith(2);
+    expect(mockPublishUnreadCountToSseWorker).toHaveBeenCalledWith(2, expect.any(String));
     expect(mockPush).not.toHaveBeenCalled();
   });
 
@@ -249,7 +249,7 @@ describe('NotificationsClient', () => {
       expect(markAllNotificationsAsRead).toHaveBeenCalledTimes(1);
     });
 
-    expect(mockPublishUnreadCountToSseWorker).toHaveBeenCalledWith(0);
+    expect(mockPublishUnreadCountToSseWorker).toHaveBeenCalledWith(0, expect.any(String));
   });
 
   it('읽음 처리 성공 시 렌더 시점이 아니라 현재 store의 unread count를 전파한다', async () => {
@@ -269,7 +269,7 @@ describe('NotificationsClient', () => {
     await waitFor(() => {
       expect(mockMarkNotificationAsRead).toHaveBeenCalledWith(1);
     });
-    expect(mockPublishUnreadCountToSseWorker).toHaveBeenCalledWith(0);
+    expect(mockPublishUnreadCountToSseWorker).toHaveBeenCalledWith(0, expect.any(String));
   });
 
   it('COMMENT 알림 클릭 시 페이지 이동 대신 일기 모달을 연다', async () => {
@@ -695,5 +695,29 @@ it.each(['success', 'canceled'])('계정 전환 뒤 읽음 %s 응답은 화면�
   expect(mockPush).not.toHaveBeenCalled();
   expect(alert).not.toHaveBeenCalled();
   alert.mockRestore();
+  localStorage.clear();
+});
+
+it.each(['read', 'all', 'delete'] as const)('%s 클릭 직후 계정이 바뀌면 변경 요청을 실행하지 않는다', async action => {
+  const { newAuthSession, writeAuthSession } = await import('@/lib/auth/sessionCoordinator');
+  vi.clearAllMocks();
+  localStorage.clear();
+  writeAuthSession(newAuthSession('access-a', 'a'));
+  mockGetNotifications.mockResolvedValue(makePage([makeNotification({ message: 'notification' })]));
+  renderClient();
+  await screen.findByText('notification', { exact: false });
+  const target = action === 'all' ? screen.getByText('모두 읽기')
+    : action === 'delete' ? screen.getAllByRole('button')[1]
+    : screen.getByText('notification', { exact: false });
+  await act(async () => {
+    fireEvent.click(target);
+    writeAuthSession(newAuthSession('access-b', 'b'));
+    await new Promise(resolve => setTimeout(resolve, 0));
+  });
+  expect(markNotificationAsRead).not.toHaveBeenCalled();
+  expect(markAllNotificationsAsRead).not.toHaveBeenCalled();
+  expect(deleteNotification).not.toHaveBeenCalled();
+  expect(mockDecrementUnreadCount).not.toHaveBeenCalled();
+  expect(mockSetUnreadCount).not.toHaveBeenCalled();
   localStorage.clear();
 });

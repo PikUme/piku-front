@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import { AuthStatus, User } from '@/types/auth';
 import { AUTH_TOKEN_KEY } from '@/lib/constants';
-import { getAuthSession, sameSession } from '@/lib/auth/sessionCoordinator';
+import { getAuthSession, sameSession, type AuthSession } from '@/lib/auth/sessionCoordinator';
 import useNotificationStore from './notificationStore';
 
 interface AuthState {
@@ -16,6 +16,7 @@ interface AuthState {
 }
 
 let authCheckPromise: Promise<void> | null = null;
+let authCheckSession: AuthSession | null = null;
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
 let skipAuthPersistence = false;
 
@@ -74,17 +75,25 @@ const useAuthStore = create<AuthState>()(
           }
 
           if (authCheckPromise) {
+            if (authCheckSession && !sameSession(authCheckSession, session)) {
+              // 이전 세션의 복구가 끝나면 현재 세션을 다시 확인한다.
+              return authCheckPromise.then(() => get().checkAuth());
+            }
             return authCheckPromise;
           }
 
           set({ authStatus: 'checking', isLoggedIn: false, user: null });
           let checkLatest = false;
+          authCheckSession = session;
           authCheckPromise = (async () => {
             try {
               const { getCurrentUser } = await import('@/lib/api/auth');
               const currentUser = await getCurrentUser({ fresh: true });
               if (sameSession(session, getAuthSession()) && !getAuthSession().loggingOut) {
                 set({ authStatus: 'authenticated', isLoggedIn: true, user: normalizeUser(currentUser) });
+              } else {
+                const current = getAuthSession();
+                checkLatest = Boolean(current.token && !current.loggingOut);
               }
             } catch (error) {
               const current = getAuthSession();
@@ -111,6 +120,7 @@ const useAuthStore = create<AuthState>()(
               }
             } finally {
               authCheckPromise = null;
+              authCheckSession = null;
               if (checkLatest) queueMicrotask(() => { void get().checkAuth(); });
             }
           })();
