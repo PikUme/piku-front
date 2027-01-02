@@ -1,3 +1,4 @@
+import { assertNotificationSession } from '@/lib/auth/sessionLedger';
 import { hasProblemType } from '@/lib/utils/apiError';
 // api.ts
 import axios, { AxiosError, AxiosHeaders, type AxiosRequestConfig, InternalAxiosRequestConfig } from 'axios';
@@ -21,6 +22,7 @@ declare module 'axios' {
     requireStoredDiaryUser?: boolean;
     authSession?: Omit<AuthSession, 'token'>;
     skipAuthRefresh?: boolean;
+    notificationDetail?: boolean;
   }
 }
 
@@ -85,6 +87,7 @@ const verifyRequestAccount = async (
   try {
     const response = await axios.get(`${getServerURL()}/auth/me`, {
       withCredentials: true,
+      params: { __pikuFresh: globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}` },
       headers: { Authorization: `Bearer ${token}`, 'Cache-Control': 'no-cache, no-store' },
     });
     const current = getAuthSession();
@@ -218,6 +221,20 @@ api.interceptors.request.use(async config => {
     if (expectedAuthorization !== currentAuthorization) throw new axios.CanceledError();
   }
   applyRequestSession(config, session);
+  const notificationRequest = config.notificationDetail ||
+    (typeof config.url === 'string' && /^\/sse(?:\/|$)/.test(config.url));
+  if (notificationRequest) {
+    if (!session.userId) throw new axios.CanceledError();
+    try { await assertNotificationSession(session, session.userId); }
+    catch { throw new axios.CanceledError(); }
+  }
+  if (typeof config.url === 'string' && config.method?.toLowerCase() === 'get' &&
+      (/^\/auth\/me$/.test(config.url) || /^\/sse\/(notifications|subscribe)$/.test(config.url) ||
+       (config.notificationDetail && /^\/diary\/\d+$/.test(config.url)))) {
+    config.params = { ...config.params, __pikuFresh: globalThis.crypto?.randomUUID?.() ??
+      `${Date.now()}-${Math.random().toString(36).slice(2)}` };
+    config.headers['Cache-Control'] = 'no-cache, no-store';
+  }
   if (config.expectedUserId !== undefined) {
     config.requireStoredDiaryUser ??= storedDiaryUserId() !== undefined;
     const retry = (config as InternalAxiosRequestConfig & { _retry?: boolean })._retry;
@@ -252,6 +269,13 @@ api.interceptors.response.use(
     // 로그아웃 전에 보낸 일반 요청은 화면의 인증 상태를 복원할 수 없다.
     if (current.loggingOut && response.config.authSession && response.config.url !== '/auth/logout' && !sentDiaryCreated)
       throw new axios.CanceledError();
+    if (response.config.notificationDetail ||
+        (typeof response.config.url === 'string' && /^\/sse(?:\/|$)/.test(response.config.url))) {
+      const expected = requestSession(response.config);
+      if (!expected?.userId || !sameSession(expected, current)) throw new axios.CanceledError();
+      try { await assertNotificationSession(current, expected.userId); }
+      catch { throw new axios.CanceledError(); }
+    }
     if (isStaleFreshRequest(response.config) ||
         (!response.config.expectedUserId && response.config.authSession &&
           !sameSession(requestSession(response.config)!, getAuthSession()))) throw new axios.CanceledError();

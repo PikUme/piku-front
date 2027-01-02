@@ -1,9 +1,30 @@
+// 단위 테스트에서는 세션 원장을 메모리의 현재 세션으로 대체한다.
+// 원장 자체의 트랜잭션은 별도 테스트에서 실제 구현을 사용한다.
+vi.mock('@/lib/auth/sessionLedger', async () => {
+  const sessions = await import('@/lib/auth/sessionCoordinator');
+  return {
+    hasSharedSessionLedger: () => true,
+    commitAuthSession: async (next: import('@/lib/auth/sessionCoordinator').AuthSession) => sessions.writeAuthSession(next),
+    verifyNotificationSession: async (expected: import('@/lib/auth/sessionCoordinator').AuthSession) => expected,
+    assertNotificationSession: async (expected: import('@/lib/auth/sessionCoordinator').AuthSession, userId: string) => {
+      const current = sessions.getAuthSession();
+      if (!sessions.sameSession(expected, current) || current.loggingOut || current.userId !== userId)
+        throw new sessions.AuthSessionChangedError();
+    },
+  };
+});
+vi.mock('@/lib/auth/useVerifiedNotificationSession', () => ({
+  useVerifiedNotificationSession: (userId?: string, enabled = true) => ({
+    identityVerified: !!userId && enabled,
+    credentialVerified: !!userId && enabled,
+  }),
+}));
 import { act, cleanup, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import useAuthStore from '@/components/store/authStore';
 import useNotificationStore from '@/components/store/notificationStore';
 import SSEInitializer from '../SSEInitializer';
-import { getAuthSession, markSessionLoggingOut } from '@/lib/auth/sessionCoordinator';
+import { getAuthSession, markSessionLoggingOut, newAuthSession, writeAuthSession } from '@/lib/auth/sessionCoordinator';
 import type { SseWorkerToTabMessage } from '@/lib/sse/sharedWorkerProtocol';
 
 const { eventSources, getAccessTokenMock, refreshAccessTokenMock } = vi.hoisted(() => ({
@@ -78,7 +99,7 @@ const setUserAgent = (userAgent: string) => {
 describe('SSEInitializer', () => {
   beforeEach(() => {
     localStorage.clear();
-    localStorage.setItem('am', 'access-token');
+    writeAuthSession(newAuthSession('access-token', 'u1'));
     eventSources.length = 0;
     sharedWorkerPorts.length = 0;
     vi.clearAllMocks();
@@ -122,6 +143,7 @@ describe('SSEInitializer', () => {
     render(<SSEInitializer />);
 
     act(() => {
+      sharedWorkerPorts[0].receive({ type: 'READY' });
       sharedWorkerPorts[0].receive({ type: 'SET_UNREAD_COUNT', count: 4 });
     });
 
@@ -141,6 +163,7 @@ describe('SSEInitializer', () => {
 
     getAccessTokenMock.mockReturnValue('new-access-token');
     await act(async () => {
+      sharedWorkerPorts[0].receive({ type: 'READY' });
       sharedWorkerPorts[0].receive({ type: 'REQUEST_TOKEN_REFRESH' });
       await Promise.resolve();
     });

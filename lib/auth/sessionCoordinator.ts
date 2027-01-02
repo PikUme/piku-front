@@ -11,6 +11,7 @@ export interface AuthSession {
   generation?: number;
   token: string | null;
   uncertain?: boolean;
+  transitioning?: boolean;
   loggingOut?: boolean;
   failureId?: string;
   userId?: string;
@@ -29,6 +30,7 @@ const newId = () => globalThis.crypto?.randomUUID?.() ??
 // 기존 로그인은 첫 갱신 시 같은 세션으로 이어진다.
 export const getAuthSession = (): AuthSession => {
   if (typeof window === 'undefined') return { id: 'anonymous', revision: 0, token: null };
+  try {
   const raw = localStorage.getItem(SESSION_KEY);
   if (raw) {
     try {
@@ -42,6 +44,7 @@ export const getAuthSession = (): AuthSession => {
   }
   return { id: 'legacy', revision: 0, token: localStorage.getItem(AUTH_TOKEN_KEY),
     loggingOut: (pendingLogouts.has('legacy') || localStorage.getItem(LOGOUT_KEY + 'legacy') !== null) || undefined };
+  } catch { return { id: 'invalid', revision: 0, token: null }; }
 };
 
 // 본체를 덮어쓰지 않는 세션별 표시다. 다른 탭의 새 로그인에는 영향을 주지 않는다.

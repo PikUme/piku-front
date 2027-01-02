@@ -2,9 +2,9 @@ import api  from './api';
 import { Notification } from '@/types/notification';
 import { Page } from '@/types/api';
 
-export const getNotifications = async (page: number = 0, size: number = 20): Promise<Page<Notification>> => {
+export const getNotifications = async (page: number = 0, size: number = 20, signal?: AbortSignal): Promise<Page<Notification>> => {
   const response = await api.get('/sse/notifications', {
-    params: { page, size }
+    params: { page, size }, signal
   });
   return response.data;
 };

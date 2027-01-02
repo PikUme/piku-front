@@ -1,3 +1,4 @@
+import { freshSseUrl } from './freshUrl';
 import type { AuthSession } from '@/lib/auth/sessionCoordinator';
 import type {
   SseTabToWorkerMessage,
@@ -76,6 +77,8 @@ export const createSseSharedWorkerController = ({
   let isFirstMessage = true;
   let unreadCount: number | null = null;
   let isRefreshingToken = false;
+  let refreshSequence = 0;
+  let activeRefreshId: number | null = null;
   let refreshPort: SseWorkerMessagePort | null = null;
   let refreshTimeout: ReturnType<typeof setTimeout> | null = null;
 
@@ -140,7 +143,7 @@ export const createSseSharedWorkerController = ({
     }
 
     const sseUrl = `${serverUrl}/sse/subscribe`;
-    eventSource = createEventSource(sseUrl, {
+    eventSource = createEventSource(freshSseUrl(sseUrl), {
       headers: {
         Authorization: `Bearer ${token}`,
       },
@@ -160,18 +163,15 @@ export const createSseSharedWorkerController = ({
       if (eventSource !== source) return;
       if (isFirstMessage) {
         const nextCount = parseInt(event.data, 10);
-        if (!Number.isNaN(nextCount)) {
+        if (Number.isSafeInteger(nextCount) && nextCount >= 0 && /^\d+$/.test(event.data)) {
           unreadCount = normalizeUnreadCount(nextCount);
           broadcast({ type: 'SET_UNREAD_COUNT', count: unreadCount });
+          isFirstMessage = false;
         }
-        isFirstMessage = false;
         return;
       }
 
-      if (unreadCount === null) {
-        broadcast({ type: 'INCREMENT_UNREAD_COUNT' });
-        return;
-      }
+      if (unreadCount === null) return;
 
       unreadCount += 1;
       broadcast({ type: 'SET_UNREAD_COUNT', count: unreadCount });
@@ -225,15 +225,18 @@ export const createSseSharedWorkerController = ({
 
     isRefreshingToken = true;
     refreshPort = nextRefreshPort;
+    const requestId = ++refreshSequence;
+    activeRefreshId = requestId;
     clearRefreshTimeout();
     refreshTimeout = setTimeout(() => {
+      if (activeRefreshId !== requestId) return;
       const timedOutPort = refreshPort;
       isRefreshingToken = false;
       refreshPort = null;
       refreshTimeout = null;
       requestTokenRefresh(timedOutPort ?? undefined);
     }, TOKEN_REFRESH_RESPONSE_TIMEOUT);
-    postToPort(nextRefreshPort, { type: 'REQUEST_TOKEN_REFRESH', ...(session ? { session } : {}) });
+    postToPort(nextRefreshPort, { type: 'REQUEST_TOKEN_REFRESH', requestId, ...(session ? { session } : {}) });
   };
 
   const applyUnreadCount = (count: number) => {
@@ -270,6 +273,16 @@ export const createSseSharedWorkerController = ({
     message: SseTabToWorkerMessage,
   ) => {
     const state = ports.get(port);
+    if (!state) return;
+    // 최초 연결의 로그인 세션과 서버만 이 워커가 소유한다.
+    if (message.type === 'CONNECT') {
+      if (!message.session?.userId || message.token !== message.session.token || message.session.loggingOut || message.session.uncertain ||
+          (session && (message.session.id !== session.id || message.session.userId !== session.userId ||
+            (message.session.revision === session.revision && message.session.token !== session.token) ||
+            message.serverUrl !== serverUrl))) return;
+    } else if (state.clientId !== message.clientId) return;
+    if ('session' in message && message.session && session &&
+        (message.session.id !== session.id || message.session.userId !== session.userId)) return;
 
     switch (message.type) {
       case 'CONNECT':
@@ -282,17 +295,19 @@ export const createSseSharedWorkerController = ({
           session = message.session;
           serverUrl = message.serverUrl;
         }
+        postToPort(port, { type: 'READY' });
         if (unreadCount !== null) {
           postToPort(port, { type: 'SET_UNREAD_COUNT', count: unreadCount });
         }
         connect();
         break;
       case 'VISIBILITY_VISIBLE':
+        if (!message.session || message.session.id !== session?.id) break;
         if (message.session?.loggingOut && !isOlderSession(message.session)) {
           adoptSession(message.session);
           session = message.session;
           token = null;
-        } else if (message.token && !isOlderSession(message.session)) {
+        } else if (message.token && message.token === message.session.token && !message.session.uncertain && !isOlderSession(message.session)) {
           adoptSession(message.session);
           token = message.token;
           session = message.session ?? session;
@@ -303,14 +318,27 @@ export const createSseSharedWorkerController = ({
         connect();
         break;
       case 'SESSION_CHANGED':
-        if (isOlderSession(message.session)) break;
+        if (message.session.id !== session?.id || isOlderSession(message.session)) break;
         adoptSession(message.session);
         session = message.session;
-        token = message.session.loggingOut ? null : message.session.token;
+        if (message.session.loggingOut || message.session.transitioning || message.session.uncertain) {
+          token = null;
+          unreadCount = null;
+          clearReconnectTimeout();
+          clearRefreshTimeout();
+          isRefreshingToken = false;
+          refreshPort = null;
+          closeEventSource();
+          broadcast({ type: 'SET_UNREAD_COUNT', count: 0 });
+          break;
+        }
+        token = message.session.token;
         connect();
         break;
       case 'TOKEN_REFRESHED':
-        if (isOlderSession(message.session)) break;
+        if (refreshPort !== port || message.requestId !== activeRefreshId) break;
+        if (!message.session || message.token !== message.session.token || message.session.uncertain ||
+            message.session.loggingOut || isOlderSession(message.session)) break;
         if (message.session && session && message.session.id === session.id &&
             message.session.revision === session.revision) break;
         adoptSession(message.session);
@@ -324,6 +352,7 @@ export const createSseSharedWorkerController = ({
         connect();
         break;
       case 'TOKEN_REFRESH_FAILED':
+        if (refreshPort !== port || message.requestId !== activeRefreshId) break;
         if (isOlderSession(message.session)) break;
         if (message.session) session = message.session;
         isRefreshingToken = false;
@@ -347,15 +376,6 @@ export const createSseSharedWorkerController = ({
         removePort(port);
         break;
       case 'LOGOUT':
-        clearReconnectTimeout();
-        clearRefreshTimeout();
-        closeEventSource();
-        token = null;
-        session = undefined;
-        unreadCount = null;
-        isRefreshingToken = false;
-        refreshPort = null;
-        broadcast({ type: 'AUTH_FAILED' });
         break;
     }
   };

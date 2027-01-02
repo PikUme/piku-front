@@ -8,6 +8,7 @@ interface SseSharedWorkerConnectionOptions {
   token: string;
   session?: AuthSession;
   serverUrl: string;
+  onFailure?: () => void;
   onMessage: (message: SseWorkerToTabMessage) => void;
 }
 
@@ -15,8 +16,8 @@ interface SseSharedWorkerConnection {
   clientId: string;
   notifyVisible: (token: string | null, session?: AuthSession) => void;
   postSessionChanged: (session: AuthSession) => void;
-  postTokenRefreshSucceeded: (token: string, session?: AuthSession) => void;
-  postTokenRefreshFailed: (hasAccessToken: boolean, session?: AuthSession) => void;
+  postTokenRefreshSucceeded: (token: string, session?: AuthSession, requestId?: number) => void;
+  postTokenRefreshFailed: (hasAccessToken: boolean, session?: AuthSession, requestId?: number) => void;
   dispose: () => void;
 }
 
@@ -64,9 +65,11 @@ export const createSseSharedWorkerConnection = ({
   session,
   serverUrl,
   onMessage,
+  onFailure,
 }: SseSharedWorkerConnectionOptions): SseSharedWorkerConnection | null => {
   if (
     typeof window === 'undefined' ||
+    !session?.userId || session.loggingOut || session.uncertain ||
     !('SharedWorker' in window) ||
     isMobileBrowserForSseWorkerFallback()
   ) {
@@ -77,7 +80,7 @@ export const createSseSharedWorkerConnection = ({
     const worker = new SharedWorker(
       new URL('./sse.shared-worker.ts', import.meta.url),
       {
-        name: 'piku-sse',
+        name: `piku-sse-v2:${encodeURIComponent(session!.id)}:${encodeURIComponent(serverUrl)}:${encodeURIComponent(session!.userId ?? '')}`,
         type: 'module',
       },
     );
@@ -87,8 +90,31 @@ export const createSseSharedWorkerConnection = ({
     activePort = port;
     activeClientId = clientId;
 
+    let disposed = false;
+    let ready = false;
+    const fail = () => {
+      if (disposed) return;
+      dispose();
+      onFailure?.();
+    };
+    const timer = setTimeout(fail, 5000);
+    const dispose = () => {
+      if (disposed) return;
+      disposed = true;
+      clearTimeout(timer);
+      worker.onerror = null;
+      port.onmessage = null;
+      port.onmessageerror = null;
+      port.postMessage({ type: 'DISCONNECT', clientId });
+      if (activePort === port) { activePort = null; activeClientId = null; }
+      port.close();
+    };
+    worker.onerror = fail;
+    port.onmessageerror = fail;
     port.onmessage = (event: MessageEvent<SseWorkerToTabMessage>) => {
-      onMessage(event.data);
+      if (disposed) return;
+      if (event.data.type === 'READY') { ready = true; clearTimeout(timer); return; }
+      if (ready) onMessage(event.data);
     };
     port.start();
     port.postMessage({
@@ -116,35 +142,23 @@ export const createSseSharedWorkerConnection = ({
           session: currentSession,
         } satisfies SseTabToWorkerMessage);
       },
-      postTokenRefreshSucceeded: (newToken, currentSession) => {
+      postTokenRefreshSucceeded: (newToken, currentSession, requestId) => {
         port.postMessage({
-          type: 'TOKEN_REFRESHED',
+          type: 'TOKEN_REFRESHED', requestId,
           clientId,
           token: newToken,
           ...(currentSession ? { session: currentSession } : {}),
         } satisfies SseTabToWorkerMessage);
       },
-      postTokenRefreshFailed: (hasAccessToken, currentSession) => {
+      postTokenRefreshFailed: (hasAccessToken, currentSession, requestId) => {
         port.postMessage({
-          type: 'TOKEN_REFRESH_FAILED',
+          type: 'TOKEN_REFRESH_FAILED', requestId,
           ...(currentSession ? { session: currentSession } : {}),
           clientId,
           hasAccessToken,
         } satisfies SseTabToWorkerMessage);
       },
-      dispose: () => {
-        port.postMessage({
-          type: 'DISCONNECT',
-          clientId,
-        } satisfies SseTabToWorkerMessage);
-
-        if (activePort === port) {
-          activePort = null;
-          activeClientId = null;
-        }
-
-        port.close();
-      },
+      dispose,
     };
   } catch {
     activePort = null;

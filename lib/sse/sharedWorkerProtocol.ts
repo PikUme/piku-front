@@ -21,12 +21,14 @@ export type SseTabToWorkerMessage =
     }
   | {
       type: 'TOKEN_REFRESHED';
+      requestId?: number;
       session?: AuthSession;
       clientId: string;
       token: string;
     }
   | {
       type: 'TOKEN_REFRESH_FAILED';
+      requestId?: number;
       session?: AuthSession;
       clientId: string;
       hasAccessToken: boolean;
@@ -47,6 +49,7 @@ export type SseTabToWorkerMessage =
     };
 
 export type SseWorkerToTabMessage =
+  | { type: 'READY' }
   | {
       type: 'SET_UNREAD_COUNT';
       count: number;
@@ -56,6 +59,7 @@ export type SseWorkerToTabMessage =
     }
   | {
       type: 'REQUEST_TOKEN_REFRESH';
+      requestId?: number;
       session?: AuthSession;
     }
   | {

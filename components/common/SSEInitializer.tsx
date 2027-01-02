@@ -1,6 +1,10 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
+import { freshSseUrl } from '@/lib/sse/freshUrl';
+
+import { useEffect, useRef, useState } from 'react';
+import { useVerifiedNotificationSession } from '@/lib/auth/useVerifiedNotificationSession';
+import { hasSharedSessionLedger, assertNotificationSession } from '@/lib/auth/sessionLedger';
 import useAuthStore from '../store/authStore';
 import { getAuthSession, sameSession, type AuthSession } from '@/lib/auth/sessionCoordinator';
 import { getServerURL } from '@/lib/utils/url';
@@ -34,14 +38,46 @@ const SSEInitializer = () => {
   }
 
   const { isLoggedIn, user } = useAuthStore();
+  const { credentialVerified } = useVerifiedNotificationSession(user?.id, isLoggedIn);
   const { setUnreadCount, incrementUnreadCount } = useNotificationStore();
   const eventSourceRef = useRef<EventSourcePolyfill | null>(null);
   const reconnectTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const reconnectDelayRef = useRef(INITIAL_RECONNECT_DELAY);
   const transportErrorCountRef = useRef(0);
+  const [epoch, setEpoch] = useState(0);
+  const [forceDirect, setForceDirect] = useState(false);
 
   useEffect(() => {
-    if (!isLoggedIn) {
+    const stamp = () => {
+      const s = getAuthSession();
+      return JSON.stringify([s.id, s.userId, !!s.loggingOut, !!s.transitioning, !!s.failureId, !!s.uncertain]);
+    };
+    let previous = stamp();
+    const sync = () => {
+      const next = stamp();
+      if (next === previous) return;
+      const old = JSON.parse(previous) as unknown[];
+      const current = JSON.parse(next) as unknown[];
+      previous = next;
+      if (old[0] !== current[0] || old[1] !== current[1] || current[2] || current[3] || current[4]) setUnreadCount(0);
+      setForceDirect(false);
+      setEpoch(n => n + 1);
+    };
+    const restore = (event: PageTransitionEvent) => {
+      if (event.persisted) { setUnreadCount(0); setForceDirect(false); setEpoch(n => n + 1); }
+    };
+    window.addEventListener('piku-auth-session', sync);
+    window.addEventListener('storage', sync);
+    window.addEventListener('pageshow', restore);
+    return () => {
+      window.removeEventListener('piku-auth-session', sync);
+      window.removeEventListener('storage', sync);
+      window.removeEventListener('pageshow', restore);
+    };
+  }, [setUnreadCount]);
+
+  useEffect(() => {
+    if (!isLoggedIn || !credentialVerified || !user?.id) {
       return;
     }
 
@@ -74,8 +110,20 @@ const SSEInitializer = () => {
       }, delay);
     };
 
+    const owner = getAuthSession();
+    const owns = () => {
+      const current = getAuthSession();
+      return isMounted && sameSession(owner, current) && current.userId === owner.userId &&
+        (!current.userId || current.userId === user?.id) &&
+        !!current.token && !current.loggingOut && !current.uncertain;
+    };
     const handleWorkerMessage = (message: SseWorkerToTabMessage) => {
+      if (!owns()) return;
+      void assertNotificationSession(getAuthSession(), user!.id).then(() => {
+        if (!owns()) return;
       switch (message.type) {
+        case 'READY':
+          break;
         case 'SET_UNREAD_COUNT':
           setUnreadCount(message.count);
           break;
@@ -87,13 +135,13 @@ const SSEInitializer = () => {
           refreshAccessToken(requestedSession)
             .then((newToken) => {
               if (isMounted && !getAuthSession().loggingOut && sameSession(requestedSession, getAuthSession()) && getAccessToken() === newToken) {
-                sharedWorkerConnection?.postTokenRefreshSucceeded(newToken, getAuthSession());
+                sharedWorkerConnection?.postTokenRefreshSucceeded(newToken, getAuthSession(), message.requestId);
               }
             })
             .catch(() => {
               if (isMounted && sameSession(requestedSession, getAuthSession())) {
                 sharedWorkerConnection?.postTokenRefreshFailed(
-                  Boolean(getAccessToken()), getAuthSession(),
+                  Boolean(getAccessToken()), getAuthSession(), message.requestId,
                 );
               }
             });
@@ -101,22 +149,24 @@ const SSEInitializer = () => {
         case 'AUTH_FAILED':
           break;
       }
+      }).catch(() => {});
     };
 
     const token = getAccessToken();
-    if (!token || getAuthSession().loggingOut) return;
+    if (!token || !owns()) return;
 
-    sharedWorkerConnection = createSseSharedWorkerConnection({
+    sharedWorkerConnection = forceDirect || !hasSharedSessionLedger() ? null : createSseSharedWorkerConnection({
       token,
       session: getAuthSession(),
       serverUrl: getServerURL(),
       onMessage: handleWorkerMessage,
+      onFailure: () => { if (isMounted) setForceDirect(true); },
     });
 
     if (sharedWorkerConnection) {
       const handleWorkerVisibilityChange = () => {
         if (document.visibilityState === 'visible') {
-          sharedWorkerConnection?.notifyVisible(getAccessToken(), getAuthSession());
+          if (owns()) sharedWorkerConnection?.notifyVisible(getAccessToken(), getAuthSession());
         }
       };
 
@@ -126,7 +176,8 @@ const SSEInitializer = () => {
         if (sameSession(workerSession, current) && workerSession.revision === current.revision &&
             Boolean(workerSession.loggingOut) === Boolean(current.loggingOut)) return;
         workerSession = current;
-        sharedWorkerConnection?.postSessionChanged(current);
+        if (sameSession(owner, current)) sharedWorkerConnection?.postSessionChanged(current);
+        else sharedWorkerConnection?.dispose();
       };
       window.addEventListener('piku-auth-session', handleSessionChange);
       window.addEventListener('storage', handleSessionChange);
@@ -144,9 +195,11 @@ const SSEInitializer = () => {
       };
     }
 
-    const connect = (token: string, connectionSession: AuthSession = getAuthSession()) => {
+    const connect = async (token: string, connectionSession: AuthSession = getAuthSession()) => {
+      try { await assertNotificationSession(connectionSession, user!.id); } catch { return; }
+      if (!owns() || getAuthSession().token !== token) return;
       // 언마운트 체크
-      if (!isMounted || connectionSession.loggingOut || !connectionSession.token) return;
+      if (!owns() || connectionSession.loggingOut || !connectionSession.token) return;
 
       // 중복 연결 방지
       if (eventSourceRef.current && eventSourceRef.current.readyState !== EventSource.CLOSED) {
@@ -154,7 +207,7 @@ const SSEInitializer = () => {
       }
 
       const sseUrl = `${getServerURL()}/sse/subscribe`;
-      eventSourceRef.current = new EventSourcePolyfill(sseUrl, {
+      eventSourceRef.current = new EventSourcePolyfill(freshSseUrl(sseUrl), {
         headers: {
           Authorization: `Bearer ${token}`,
         },
@@ -170,21 +223,23 @@ const SSEInitializer = () => {
       };
 
       const source = eventSourceRef.current;
-      eventSourceRef.current.onmessage = (event: any) => {
-        if (eventSourceRef.current !== source) return;
+      eventSourceRef.current.onmessage = async (event: any) => {
+        try { await assertNotificationSession(getAuthSession(), user!.id); } catch { return; }
+        if (eventSourceRef.current !== source || !owns()) return;
         if (isFirstMessage) {
           const count = parseInt(event.data, 10);
-          if (!isNaN(count)) {
+          if (Number.isSafeInteger(count) && count >= 0 && /^\d+$/.test(event.data)) {
             setUnreadCount(count);
+            isFirstMessage = false;
           }
-          isFirstMessage = false;
         } else {
           incrementUnreadCount();
         }
       };
 
-      eventSourceRef.current.onerror = (event: unknown) => {
-        if (eventSourceRef.current !== source) return;
+      eventSourceRef.current.onerror = async (event: unknown) => {
+        try { await assertNotificationSession(getAuthSession(), user!.id); } catch { return; }
+        if (eventSourceRef.current !== source || !owns()) return;
         // 기존 연결 정리
         if (eventSourceRef.current) {
           eventSourceRef.current.close();
@@ -233,7 +288,7 @@ const SSEInitializer = () => {
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
         const currentToken = getAccessToken();
-        if (currentToken) {
+        if (currentToken && owns()) {
           connect(currentToken);
         }
       }
@@ -265,7 +320,7 @@ const SSEInitializer = () => {
       window.removeEventListener('storage', handleSessionChange);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [isLoggedIn, user?.id]);
+  }, [isLoggedIn, user?.id, credentialVerified, epoch, forceDirect, setUnreadCount, incrementUnreadCount]);
 
   return null;
 };

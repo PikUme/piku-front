@@ -1,3 +1,4 @@
+import { commitAuthSession } from './sessionLedger';
 import axios from 'axios';
 import { getServerURL } from '@/lib/utils/url';
 import { safeAxiosError } from './safeAxiosError';
@@ -6,6 +7,8 @@ import {
   AuthSessionChangedError, getAuthSession, getDeviceId, newAuthSession,
   sameSession, withAuthCookieLock, writeAuthSession, type AuthSession,
 } from './sessionCoordinator';
+
+import { BearerUserMismatchError, verifyBearerUser } from './verifyBearer';
 
 export const getAccessToken = (): string | null => getAuthSession().token;
 
@@ -54,7 +57,7 @@ export const isRefreshRejected = (error: unknown) =>
 const clearCurrentSession = async (expected: AuthSession) => {
   const current = getAuthSession();
   if (current.loggingOut || !sameSession(expected, current) || expected.revision !== current.revision || expected.token !== current.token) return;
-  writeAuthSession(newAuthSession(null));
+  await commitAuthSession(newAuthSession(null), current);
   localStorage.removeItem('deviceId');
   const { default: useAuthStore } = await import('@/components/store/authStore');
   useAuthStore.getState().logout();
@@ -82,7 +85,8 @@ export const refreshAccessTokenWhileLocked = async (expected: AuthSession, forLo
       throw new Error('이전 인증 갱신 결과를 확인할 수 없습니다. 다시 로그인해 주세요.');
     }
     // 응답을 받기 전에 탭이 종료되어도 같은 쿠키를 자동 재전송하지 않는다.
-    writeAuthSession({ ...current, uncertain: true });
+    const refreshSnapshot = { ...current, uncertain: true };
+    await commitAuthSession(refreshSnapshot, current);
     try {
       const deviceId = getDeviceId();
       const response = await axios.post(
@@ -100,16 +104,21 @@ export const refreshAccessTokenWhileLocked = async (expected: AuthSession, forLo
         if (!getAuthSession().loggingOut) await clearCurrentSession(current);
         throw new AuthSessionChangedError();
       }
-      writeAuthSession({ ...current, revision: current.revision + 1, token, uncertain: undefined, failureId: undefined, ...(getAuthSession().loggingOut ? { loggingOut: true } : {}) });
+      const verifiedId = await verifyBearerUser(token, owner);
+      if (!sameSession(current, getAuthSession())) throw new AuthSessionChangedError();
+      await commitAuthSession({ ...current, userId: verifiedId, revision: current.revision + 1, token, uncertain: undefined, failureId: undefined, ...(getAuthSession().loggingOut ? { loggingOut: true } : {}) }, refreshSnapshot);
       return token;
     } catch (error) {
       if (!sameSession(current, getAuthSession())) throw error;
-      if (isRefreshRejected(error)) {
+      if (error instanceof AuthSessionChangedError) throw error;
+      if (error instanceof BearerUserMismatchError) {
+        if (!getAuthSession().loggingOut) await clearCurrentSession(current);
+      } else if (isRefreshRejected(error)) {
         // 명시적 로그아웃이 대기 중이면 해당 경로가 초안과 이벤트까지 정리한다.
         if (!getAuthSession().loggingOut) await clearCurrentSession(current);
       } else {
         // 서버 오류도 쿠키 소비 여부를 알 수 없으므로 구 쿠키를 재전송하지 않는다.
-        writeAuthSession({ ...current, ...(getAuthSession().loggingOut ? { loggingOut: true } : {}), uncertain: true, failureId: newAuthSession(null).id });
+        await commitAuthSession({ ...current, ...(getAuthSession().loggingOut ? { loggingOut: true } : {}), uncertain: true, failureId: newAuthSession(null).id }, refreshSnapshot);
       }
       // 네트워크 또는 잘못된 성공 응답은 결과를 알 수 없어 재전송을 막는다.
       throw error && typeof error === 'object' && ('config' in error || 'isAxiosError' in error)

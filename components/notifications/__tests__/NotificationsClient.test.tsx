@@ -1,3 +1,25 @@
+// 단위 테스트에서는 세션 원장을 메모리의 현재 세션으로 대체한다.
+// 원장 자체의 트랜잭션은 별도 테스트에서 실제 구현을 사용한다.
+vi.mock('@/lib/auth/sessionLedger', async () => {
+  const sessions = await import('@/lib/auth/sessionCoordinator');
+  return {
+    hasSharedSessionLedger: () => true,
+    commitAuthSession: async (next: import('@/lib/auth/sessionCoordinator').AuthSession) => sessions.writeAuthSession(next),
+    verifyNotificationSession: async (expected: import('@/lib/auth/sessionCoordinator').AuthSession) => expected,
+    assertNotificationSession: async (expected: import('@/lib/auth/sessionCoordinator').AuthSession, userId: string) => {
+      const current = sessions.getAuthSession();
+      if (!sessions.sameSession(expected, current) || current.loggingOut || current.userId !== userId)
+        throw new sessions.AuthSessionChangedError();
+    },
+  };
+});
+vi.mock('@/lib/auth/useVerifiedNotificationSession', () => ({
+  useVerifiedNotificationSession: (userId?: string, enabled = true) => ({
+    identityVerified: !!userId && enabled,
+    credentialVerified: !!userId && enabled,
+  }),
+}));
+import { newAuthSession, writeAuthSession } from '@/lib/auth/sessionCoordinator';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, act } from '@testing-library/react';
 import { describe, expect, it, beforeEach, vi } from 'vitest';
@@ -87,7 +109,7 @@ vi.mock('../../store/notificationStore', () => {
 
 vi.mock('../../store/authStore', () => ({
   default: () => ({
-    user: null,
+    user: { id: 'a' }, authStatus: 'authenticated', isLoggedIn: true,
   }),
 }));
 
@@ -175,6 +197,7 @@ const renderClient = () => {
 
 describe('NotificationsClient', () => {
   beforeEach(() => {
+  writeAuthSession(newAuthSession('access-a', 'a'));
     vi.clearAllMocks();
     mockUnreadCountState.value = 3;
     mockSetUnreadCount.mockImplementation((count: number) => {
@@ -219,7 +242,7 @@ describe('NotificationsClient', () => {
     });
 
     await waitFor(() => {
-      expect(mockGetDiaryById).toHaveBeenCalledWith(42);
+      expect(mockGetDiaryById).toHaveBeenCalledWith(42, true);
       expect(screen.getByTestId('diary-detail-modal')).toBeInTheDocument();
       expect(mockMarkNotificationAsRead).toHaveBeenCalledWith(1);
       expect(mockDecrementUnreadCount).toHaveBeenCalledTimes(1);
@@ -291,7 +314,7 @@ describe('NotificationsClient', () => {
     });
 
     await waitFor(() => {
-      expect(mockGetDiaryById).toHaveBeenCalledWith(84);
+      expect(mockGetDiaryById).toHaveBeenCalledWith(84, true);
       expect(screen.getByTestId('diary-detail-modal')).toBeInTheDocument();
     });
     expect(mockPush).not.toHaveBeenCalled();
@@ -314,7 +337,7 @@ describe('NotificationsClient', () => {
     });
 
     await waitFor(() => {
-      expect(mockGetDiaryById).toHaveBeenCalledWith(42);
+      expect(mockGetDiaryById).toHaveBeenCalledWith(42, true);
       expect(screen.getByTestId('diary-detail-modal')).toBeInTheDocument();
     });
     expect(mockPush).not.toHaveBeenCalled();
@@ -343,7 +366,7 @@ describe('NotificationsClient', () => {
     fireEvent.click(screen.getByText('liked your anonymous diary'));
 
     await waitFor(() => {
-      expect(mockGetDiaryById).toHaveBeenCalledWith(42);
+      expect(mockGetDiaryById).toHaveBeenCalledWith(42, true);
       expect(screen.getByTestId('diary-detail-modal')).toBeInTheDocument();
       expect(mockMarkNotificationAsRead).toHaveBeenCalledWith(1);
     });
@@ -377,7 +400,7 @@ describe('NotificationsClient', () => {
     fireEvent.click(screen.getByText('liked your diary with empty avatar'));
 
     await waitFor(() => {
-      expect(mockGetDiaryById).toHaveBeenCalledWith(42);
+      expect(mockGetDiaryById).toHaveBeenCalledWith(42, true);
       expect(screen.getByTestId('diary-detail-modal')).toBeInTheDocument();
     });
     expect(mockPush).not.toHaveBeenCalled();
@@ -427,7 +450,7 @@ describe('NotificationsClient', () => {
     });
 
     await waitFor(() => {
-      expect(mockGetDiaryById).toHaveBeenCalledWith(77);
+      expect(mockGetDiaryById).toHaveBeenCalledWith(77, true);
       expect(screen.getByTestId('diary-detail-modal')).toBeInTheDocument();
     });
     expect(mockPush).not.toHaveBeenCalled();
@@ -451,7 +474,7 @@ describe('NotificationsClient', () => {
     });
 
     await waitFor(() => {
-      expect(mockGetDiaryById).toHaveBeenCalledWith(42);
+      expect(mockGetDiaryById).toHaveBeenCalledWith(42, true);
       expect(screen.getByTestId('diary-detail-modal')).toBeInTheDocument();
     });
     expect(mockMarkNotificationAsRead).not.toHaveBeenCalled();
@@ -482,7 +505,7 @@ describe('NotificationsClient', () => {
     });
 
     await waitFor(() => {
-      expect(mockGetDiaryById).toHaveBeenCalledWith(42);
+      expect(mockGetDiaryById).toHaveBeenCalledWith(42, true);
       expect(screen.getByTestId('diary-detail-modal')).toBeInTheDocument();
     });
     expect(mockDecrementUnreadCount).not.toHaveBeenCalled();
@@ -540,7 +563,7 @@ describe('NotificationsClient', () => {
     });
 
     await waitFor(() => {
-      expect(mockGetDiaryById).toHaveBeenCalledWith(42);
+      expect(mockGetDiaryById).toHaveBeenCalledWith(42, true);
       expect(screen.getByTestId('diary-detail-modal')).toBeInTheDocument();
     });
     expect(mockPush).not.toHaveBeenCalled();

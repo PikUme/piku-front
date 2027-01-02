@@ -1,6 +1,8 @@
+import { commitAuthSession } from '@/lib/auth/sessionLedger';
+import { verifyBearerUser } from '@/lib/auth/verifyBearer';
 import api from '@/lib/api/api';
 import {
-  clearSessionLogoutMark, getAuthSession, getDeviceId, getLogoutOwner, markSessionLoggingOut, newAuthSession,
+  AuthSessionChangedError, clearSessionLogoutMark, getAuthSession, getDeviceId, getLogoutOwner, markSessionLoggingOut, newAuthSession,
   sameSession, withAuthCookieLock, writeAuthSession,
 } from '@/lib/auth/sessionCoordinator';
 import { hasMismatchedTokenOwner, isRefreshRejected, refreshAccessTokenWhileLocked } from '@/lib/auth/tokenManager';
@@ -103,7 +105,8 @@ export const login = (data: LoginData) => withAuthCookieLock(async () => {
     localStorage.setItem('deviceId', deviceId);
   }
   const previous = getAuthSession();
-  if (previous.token) writeAuthSession({ ...previous, uncertain: true });
+  const loginSnapshot = previous.token ? { ...previous, uncertain: true, transitioning: true } : previous;
+  if (previous.token) await commitAuthSession(loginSnapshot, previous);
   let response;
   try {
     response = await api.post('/auth/login', data, {
@@ -113,7 +116,12 @@ export const login = (data: LoginData) => withAuthCookieLock(async () => {
   } catch (error) {
     const status = (error as { response?: { status?: number } }).response?.status;
     if (previous.token && status && status < 500) {
-      writeAuthSession(previous);
+      try {
+        if (getAuthSession().id === previous.id) {
+          await verifyBearerUser(previous.token!, previous.userId);
+          if (getAuthSession().id === previous.id) await commitAuthSession({ ...previous, uncertain: undefined, transitioning: undefined }, loginSnapshot);
+        }
+      } catch { /* 유효성을 확인하지 못하면 알림을 계속 중단한다. */ }
     }
     throw error;
   }
@@ -122,19 +130,21 @@ export const login = (data: LoginData) => withAuthCookieLock(async () => {
   if (!token || !response.data?.user) throw new Error('인증 정보가 올바르지 않습니다.');
   const userId = response.data.user.id;
   if (typeof userId !== 'string' || !userId.trim()) throw new Error('인증 정보가 올바르지 않습니다.');
+  await verifyBearerUser(token, userId);
+  if (getAuthSession().id !== previous.id) throw new Error('인증 세션이 변경되었습니다.');
   const next = newAuthSession(token, userId);
   try {
-    try { writeAuthSession(next); }
-    catch {
-      // 세션 저장 공간이 부족할 때만 이전 사용자 캐시를 비우고 다시 저장한다.
-      localStorage.removeItem('auth-storage');
-      writeAuthSession(next);
-    }
+    await commitAuthSession(next, loginSnapshot);
   } catch (error) {
-    localStorage.removeItem('piku-auth-session-v1');
-    localStorage.removeItem('am');
-    localStorage.removeItem('auth-storage');
-    try { useAuthStore.getState().logout(); } catch { /* 저장소 오류 */ }
+    // 비교가 실패한 경우 다른 로그인을 정리하지 않는다.
+    if (getAuthSession().id === loginSnapshot.id && !(error instanceof AuthSessionChangedError)) {
+      try {
+        localStorage.removeItem('piku-auth-session-v1');
+        localStorage.removeItem('am');
+        localStorage.removeItem('auth-storage');
+        useAuthStore.getState().logout();
+      } catch { /* 저장소 오류 */ }
+    }
     throw error;
   }
   try { useAuthStore.getState().login(response.data.user); }
@@ -198,6 +208,7 @@ export const logout = (): Promise<void> => {
         window.dispatchEvent(new CustomEvent('diary-drafts-logout', { detail: { userId: id } }));
       }
     }
+    let finalSession = current;
     const deviceId = getDeviceId();
     const sendLogout = (token: string | null) => api.post('/auth/logout', undefined, {
       guardFreshAuth: true,
@@ -214,6 +225,7 @@ export const logout = (): Promise<void> => {
         if (!current.token || !isRefreshRejected(error) || !sameSession(current, getAuthSession())) throw error;
         // 잠금 안에서 한 번 갱신하고 같은 기기의 로그아웃을 재시도한다.
         const refreshed = await refreshAccessTokenWhileLocked(current, true);
+        finalSession = getAuthSession();
         await sendLogout(refreshed);
       }
     } catch {
@@ -224,12 +236,10 @@ export const logout = (): Promise<void> => {
           try { clearDiaryDraftsForUser(userId); } catch { /* 동일 */ }
         }
         const anonymous = newAuthSession(null);
-        // 먼저 기존 토큰을 제거하면 저장 공간이 없어도 이전 세션은 복구되지 않는다.
-        localStorage.removeItem('piku-auth-session-v1');
-        localStorage.removeItem('am');
+        try { await commitAuthSession(anonymous, finalSession); }
+        catch { return; }
         localStorage.removeItem('auth-storage');
         localStorage.removeItem('deviceId');
-        try { writeAuthSession(anonymous); } catch { /* 저장 공간 오류 */ }
         try { useAuthStore.getState().logout(); } catch { /* 저장 공간 오류 */ }
         window.location.href = '/login';
       }

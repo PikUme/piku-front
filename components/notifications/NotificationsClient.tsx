@@ -1,5 +1,8 @@
 'use client';
 
+import { useVerifiedNotificationSession } from '@/lib/auth/useVerifiedNotificationSession';
+import { assertNotificationSession } from '@/lib/auth/sessionLedger';
+
 import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import Image from 'next/image';
 import { useRouter } from 'next/navigation';
@@ -41,9 +44,30 @@ const isAnonymousDiaryNotification = (notification: Notification) =>
   notification.nickname === '익명';
 
 const NotificationsClient = () => {
+  const { user, authStatus } = useAuthStore();
+  const { identityVerified } = useVerifiedNotificationSession(user?.id, authStatus === 'authenticated');
+  const session = getAuthSession();
+  if (!identityVerified || authStatus !== 'authenticated' || !user || !session.token ||
+      session.loggingOut || session.transitioning || session.failureId || session.userId !== user.id) return null;
+  return <SessionNotifications key={session.id + ':' + user.id} />;
+};
+
+const SessionNotifications = () => {
   const queryClient = useQueryClient();
   const router = useRouter();
-  const { user } = useAuthStore();
+  const { user, isLoggedIn } = useAuthStore();
+  const session = getAuthSession();
+  const sessionKey = isLoggedIn && user?.id && session.userId === user.id &&
+    session.token && !session.loggingOut && !session.transitioning && !session.failureId ? session.id : null;
+  useEffect(() => {
+    setSelectedDiary(null);
+    setIsLoadingDetail(false);
+    isLoadingDetailRef.current = false;
+    return () => {
+      void queryClient.cancelQueries({ queryKey: ['notifications', user?.id, sessionKey] });
+      queryClient.removeQueries({ queryKey: ['notifications', user?.id, sessionKey] });
+    };
+  }, [sessionKey, user?.id, queryClient]);
   const { setUnreadCount, decrementUnreadCount } = useNotificationStore();
   const observerRef = useRef<IntersectionObserver | null>(null);
   const loadMoreRef = useRef<HTMLDivElement | null>(null);
@@ -66,8 +90,14 @@ const NotificationsClient = () => {
     isFetchingNextPage,
     isLoading,
   } = useInfiniteQuery({
-    queryKey: ['notifications'],
-    queryFn: ({ pageParam = 0 }) => getNotifications(pageParam, 20),
+    queryKey: ['notifications', user?.id, sessionKey],
+    enabled: Boolean(sessionKey),
+    queryFn: ({ pageParam = 0, signal }) => {
+      const current = getAuthSession();
+      if (!sessionKey || current.id !== sessionKey || current.userId !== user?.id ||
+          current.loggingOut || current.transitioning || current.failureId) throw new Error('인증 세션이 변경되었습니다.');
+      return getNotifications(pageParam, 20, signal);
+    },
     getNextPageParam: (lastPage) => {
       return lastPage.last ? undefined : lastPage.number + 1;
     },
@@ -82,7 +112,13 @@ const NotificationsClient = () => {
 
   const isCurrentSession = (session: AuthSession) => {
     const current = getAuthSession();
-    return !current.loggingOut && sameSession(session, current);
+    return !current.loggingOut && !current.transitioning && !current.failureId &&
+      current.userId === user?.id && sameSession(session, current);
+  };
+  const verifyCurrent = async (session: AuthSession) => {
+    if (!isCurrentSession(session) || !user?.id) return false;
+    try { await assertNotificationSession(getAuthSession(), user.id); return isCurrentSession(session); }
+    catch { return false; }
   };
   const updateUnreadAfterChange = (session: AuthSession) => {
     decrementUnreadCount();
@@ -97,8 +133,8 @@ const NotificationsClient = () => {
       requireCurrentSession(session);
       await markNotificationAsRead(id);
     },
-    onSuccess: (_result, { session }) => {
-      if (!isCurrentSession(session)) return;
+    onSuccess: async (_result, { session }) => {
+      if (!await verifyCurrent(session)) return;
       queryClient.invalidateQueries({ queryKey: ['notifications'] });
       updateUnreadAfterChange(session);
     },
@@ -110,8 +146,8 @@ const NotificationsClient = () => {
       await markAllNotificationsAsRead();
       return session;
     },
-    onSuccess: session => {
-      if (!isCurrentSession(session)) return;
+    onSuccess: async session => {
+      if (!await verifyCurrent(session)) return;
       queryClient.invalidateQueries({ queryKey: ['notifications'] });
       setUnreadCount(0);
       publishUnreadCountToSseWorker(0, session.id);
@@ -123,8 +159,8 @@ const NotificationsClient = () => {
       requireCurrentSession(session);
       await deleteNotification(id);
     },
-    onSuccess: (_result, { session, unread }) => {
-      if (!isCurrentSession(session)) return;
+    onSuccess: async (_result, { session, unread }) => {
+      if (!await verifyCurrent(session)) return;
       queryClient.invalidateQueries({ queryKey: ['notifications'] });
       if (unread) updateUnreadAfterChange(session);
     },
@@ -170,15 +206,14 @@ const NotificationsClient = () => {
       isLoadingDetailRef.current = true;
       setIsLoadingDetail(true);
       try {
-        const diary = await getDiaryById(notification.relatedDiaryId);
-        if (isCurrent()) setSelectedDiary(diary);
+        const diary = await getDiaryById(notification.relatedDiaryId, true);
+        if (isCurrent() && await verifyCurrent(session) && isCurrent()) setSelectedDiary(diary);
       } catch (error) {
         if (!isCurrent()) return;
         console.error('일기 정보를 불러오는데 실패했습니다:', error);
         alert(getApiErrorMessage(error, '일기 정보를 불러오는데 실패했습니다.'));
       } finally {
-        isLoadingDetailRef.current = false;
-        setIsLoadingDetail(false);
+        if (isCurrent()) { isLoadingDetailRef.current = false; setIsLoadingDetail(false); }
       }
       return;
     }
