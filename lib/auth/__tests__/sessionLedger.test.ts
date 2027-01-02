@@ -110,6 +110,39 @@ describe('공통 인증 원장', () => {
     await expect(ledger.assertNotificationSession(a, 'a')).rejects.toThrow();
   });
 
+  it('가입 전 익명 사본 첫 저장 실패 후 원장을 복구하고 수동 재시도한다', async () => {
+    const ledger = await import('../sessionLedger');
+    const previous = getAuthSession();
+    const originalSet = Storage.prototype.setItem;
+    let fail = true;
+    const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+      if (key === 'piku-auth-session-v1' && fail) { fail = false; throw new DOMException('full', 'QuotaExceededError'); }
+      originalSet.call(this, key, value);
+    });
+    await expect(ledger.beginLoginSession()).rejects.toThrow();
+    expect(db.read()).toMatchObject({ id: previous.id, token: null });
+    expect(getAuthSession()).toEqual(previous);
+    await ledger.assertSessionCurrent(previous, true);
+    const retry = await ledger.beginLoginSession();
+    expect(db.read()).toMatchObject({ id: retry.snapshot.id, token: null });
+    set.mockRestore();
+  });
+
+  it('무효 원장과 익명 사본만 명시적 가입에서 복구하며 다른 탭의 유효 세션은 보호한다', async () => {
+    const ledger = await import('../sessionLedger');
+    const previous = getAuthSession();
+    await ledger.commitAuthSession({ id: 'invalid', revision: 0, token: null }, previous);
+    localStorage.removeItem('piku-auth-session-v1');
+    const anonymous = getAuthSession();
+    await ledger.assertSessionCurrent(anonymous, true);
+    const retry = await ledger.beginLoginSession();
+    const other = newAuthSession('other-token', 'other');
+    await ledger.commitAuthSession(other, retry.snapshot, true);
+    localStorage.removeItem('piku-auth-session-v1');
+    await expect(ledger.assertSessionCurrent(getAuthSession(), true)).rejects.toThrow();
+    expect(db.read()).toMatchObject({ id: other.id, token: 'other-token' });
+  });
+
   it('첫 로그인 사본 저장이 한 번 실패해도 명시적 재로그인으로 복구한다', async () => {
     const ledger = await import('../sessionLedger');
     const first = await ledger.beginLoginSession();
@@ -405,4 +438,21 @@ describe('공통 인증 원장', () => {
     expect(fresh.getAuthSession()).toMatchObject({ id: c.id, token: 'token-c' });
   });
 
+});
+
+it('저장 중 취소된 가입 자격은 브라우저에 반영하지 않고 원장을 복구한다', async () => {
+  vi.resetModules();
+  localStorage.clear();
+  const db = database();
+  vi.stubGlobal('indexedDB', db);
+  try {
+    const sessions = await import('../sessionCoordinator');
+    const ledger = await import('../sessionLedger');
+    const previous = sessions.getAuthSession();
+    const next = sessions.newAuthSession('test-access', 'user');
+    let checks = 0;
+    await expect(ledger.commitAuthSession(next, previous, true, () => ++checks === 1)).rejects.toThrow();
+    expect(sessions.getAuthSession().token).toBeNull();
+    expect(db.read()).toMatchObject({ id: previous.id, token: null });
+  } finally { vi.unstubAllGlobals(); localStorage.clear(); }
 });

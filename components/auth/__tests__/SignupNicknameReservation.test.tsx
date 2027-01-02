@@ -1,4 +1,5 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, screen } from '@testing-library/react';
+import { render } from './signupTestUtils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import SignupClient from '../SignupClient';
 import api from '@/lib/api/api';
@@ -54,7 +55,7 @@ function completeSignupFields(nickname = '테스터') {
   change('비밀번호를 다시 입력해주세요', 'password1!');
   change('닉네임을 입력해주세요', nickname);
   fireEvent.click(screen.getByLabelText('모두 동의'));
-  fireEvent.click(screen.getByAltText('캐릭터 CAT'));
+  fireEvent.click(screen.getByAltText('캐릭터 고양이'));
 }
 
 describe('가입 닉네임 예약', () => {
@@ -63,6 +64,7 @@ describe('가입 닉네임 예약', () => {
     vi.setSystemTime(originTime);
     vi.clearAllMocks();
     window.sessionStorage.clear();
+    window.history.replaceState({}, '', window.location.href);
     window.__pikumeSignupDocumentContext = {
       initialPathname: '/signup',
       navigationType: 'navigate',
@@ -81,6 +83,37 @@ describe('가입 닉네임 예약', () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllEnvs();
+  });
+
+  it('현재 닉네임을 확인해야 가입할 수 있고 변경과 만료 후에는 다시 확인해야 한다', async () => {
+    vi.mocked(api.get).mockImplementation(async url => ({
+      data: url === '/auth/email-domains' ? ['example.test'] : [{ id: 1, type: 'CAT', displayImageUrl: '/cat.png' }],
+    }));
+    post.mockImplementation(async url => {
+      if (url === '/auth/send-verification/sign-up') return { data: sent };
+      if (url === '/auth/verify-code') return { data: verified };
+      if (url === '/auth/signup/nickname-reservations') {
+        return { data: { nickname: '테스터', expiresAt: '2026-09-28T00:01:00Z' } };
+      }
+      return { data: { message: '회원가입이 완료되었습니다.' } };
+    });
+    await act(async () => render(<SignupClient />));
+    await sendAndVerify();
+    completeSignupFields();
+    const signup = screen.getByRole('button', { name: '회원 가입' });
+    expect(signup).toBeDisabled();
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: '중복확인' })));
+    expect(signup).toBeEnabled();
+    change('닉네임을 입력해주세요', '다른이름');
+    expect(signup).toBeDisabled();
+    change('닉네임을 입력해주세요', '테스터');
+    expect(signup).toBeDisabled();
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: '중복확인' })));
+    expect(signup).toBeEnabled();
+    await act(async () => vi.advanceTimersByTime(61000));
+    expect(signup).toBeDisabled();
+    expect(screen.getByRole('button', { name: '중복확인' })).toBeEnabled();
+    expect(post.mock.calls.filter(([url]) => url === '/auth/signup')).toHaveLength(0);
   });
 
   it('인증 이메일·현재 토큰·닉네임을 보내고 성공하면 안내 없이 버튼을 숨긴다', async () => {
@@ -194,7 +227,7 @@ describe('가입 닉네임 예약', () => {
     expect(post.mock.calls.filter(([url]) => url === '/auth/signup/nickname-reservations')).toHaveLength(2);
   });
 
-  it('확정 충돌은 오류만 표시하고 직전 유효 예약을 보존한다', async () => {
+  it('확정 충돌 뒤에는 이전 닉네임도 다시 확인해야 한다', async () => {
     vi.mocked(api.get).mockImplementation(async url => ({
       data: url === '/auth/email-domains' ? ['example.test'] : [{ id: 1, type: 'CAT', displayImageUrl: '/cat.png' }],
     }));
@@ -224,7 +257,8 @@ describe('가입 닉네임 예약', () => {
     expect(screen.queryByText(/테스터 예약 중|다른 사용자가 보유/)).not.toBeInTheDocument();
 
     change('닉네임을 입력해주세요', '테스터');
-    expect(screen.queryByRole('button', { name: '중복확인' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '중복확인' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: '회원 가입' })).toBeDisabled();
   });
 
   it('예약 503은 보유를 확정하지 않고 성공 재확인 전 가입을 막는다', async () => {
@@ -258,7 +292,7 @@ describe('가입 닉네임 예약', () => {
     expect(post.mock.calls.filter(([url]) => url === '/auth/signup/nickname-reservations')).toHaveLength(2);
   });
 
-  it('예약 API의 인증 검증 503은 아직 유효한 인증과 기존 예약을 유지한다', async () => {
+  it('예약 API의 인증 검증 503은 인증을 유지하고 예약 재확인을 요구한다', async () => {
     vi.mocked(api.get).mockImplementation(async url => ({
       data: url === '/auth/email-domains' ? ['example.test'] : [{ id: 1, type: 'CAT', displayImageUrl: '/cat.png' }],
     }));
@@ -285,13 +319,10 @@ describe('가입 닉네임 예약', () => {
 
     expect(screen.getByText('인증 상태를 확인할 수 없습니다.')).toBeInTheDocument();
     change('닉네임을 입력해주세요', '테스터');
-    expect(screen.queryByRole('button', { name: '중복확인' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '중복확인' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: '회원 가입' })).toBeDisabled();
     await act(async () => fireEvent.click(screen.getByRole('button', { name: '회원 가입' })));
-    expect(post).toHaveBeenCalledWith(
-      '/auth/signup',
-      expect.objectContaining({ emailVerificationToken: 'verification-token' }),
-      expect.anything(),
-    );
+    expect(post.mock.calls.filter(([url]) => url === '/auth/signup')).toHaveLength(0);
   });
 
   it('오래된 예약 요청의 finally가 새 예약 요청의 pending을 해제하지 않는다', async () => {

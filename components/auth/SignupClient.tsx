@@ -12,8 +12,13 @@ import {
 } from '@/lib/api/auth';
 import { getApiErrorMessage, getProblemDetail } from '@/lib/utils/apiError';
 import { usePathname, useRouter } from 'next/navigation';
-import MobileView from './signup/MobileView';
+import type { FixedCharacter } from '@/lib/api/character';
+import MobileView, { type MobileProgress } from './signup/MobileView';
 import DesktopView from './signup/DesktopView';
+import SignupCompletion from './signup/SignupCompletion';
+import useAuthStore from '@/components/store/authStore';
+import { SignupPrerequisiteError, SignupRequestNotSentError, SignupSessionChangedError } from '@/lib/api/auth';
+import { getAuthSession } from '@/lib/auth/sessionCoordinator';
 import {
   AuthValues,
   SignupNicknameReservation,
@@ -70,8 +75,16 @@ const getRetryAfterTime = (error: unknown, fallback: number | null): number | nu
   return fallback !== null && fallback > Date.now() ? fallback : null;
 };
 
+const validateMobilePassword = (password: string) => {
+  if (password.length < 8) return '비밀번호는 8자 이상이어야 합니다.';
+  if (!/[a-z]/.test(password)) return '비밀번호는 소문자를 포함해야 합니다.';
+  if (!/\d/.test(password)) return '비밀번호는 숫자를 포함해야 합니다.';
+  if (!/^[A-Za-z0-9!@#$%^&*]+$/.test(password)) return '영문, 숫자, 특수문자 !@#$%^&*만 사용할 수 있습니다.';
+  if (!/[!@#$%^&*]/.test(password)) return '특수문자 !@#$%^&* 중 하나를 포함해주세요.';
+  return '';
+};
+
 const SignupClient = () => {
-  const [step, setStep] = useState(1);
   const [values, setValues] = useState<AuthValues>({
     email: '',
     password: '',
@@ -80,20 +93,29 @@ const SignupClient = () => {
     character: '',
     verificationCode: '',
   });
-  const [errors, setErrors] = useState({ email: '', password: '', passwordConfirm: '' });
+  const [errors, setErrors] = useState({ email: '', terms: '', privacy: '' });
   const [emailDomains, setEmailDomains] = useState<string[]>([]);
   const [isHydrated, setIsHydrated] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [signupComplete, setSignupComplete] = useState<{ characterDetails?: FixedCharacter; requiresLogin: boolean } | null>(null);
+  const selectedCharacter = useRef<FixedCharacter | undefined>(undefined);
+  const isLoggedIn = useAuthStore(state => state.isLoggedIn);
+  const authStatus = useAuthStore(state => state.authStatus);
+  const mobileProgress = useRef<MobileProgress | null>(null);
+  const mobileEmailDraft = useRef<string | null>(null);
   const [isVerifyingCode, setIsVerifyingCode] = useState(false);
   const [isSendingVerification, setIsSendingVerification] = useState(false);
   const [isReservingNickname, setIsReservingNickname] = useState(false);
   const [message, setMessage] = useState('');
   const router = useRouter();
+  const routerRef = useRef(router);
+  routerRef.current = router;
   const pathname = usePathname();
   const [sentVerification, setSentVerification] = useState<SignupVerificationSentResponse | null>(null);
   const [emailVerification, setEmailVerification] = useState<{ token: string; expiresAt: number; email: string } | null>(null);
-  const [nicknameReservation, setNicknameReservation] = useState<{ nickname: string; expiresAt: number } | null>(null);
+  const [nicknameReservation, setNicknameReservation] = useState<{ email: string; nickname: string; expiresAt: number } | null>(null);
   const [isReservationUncertain, setIsReservationUncertain] = useState(false);
+  const [isNicknameReservationDirty, setIsNicknameReservationDirty] = useState(false);
   const [nicknameReservationError, setNicknameReservationError] = useState('');
   const [retryAvailableAt, setRetryAvailableAt] = useState<number | null>(null);
   const [now, setNow] = useState(Date.now);
@@ -109,10 +131,17 @@ const SignupClient = () => {
   const isVerificationSent = sentVerification !== null && (!sentVerification.expiresAt || (Number.isFinite(sentExpiresAt) && sentExpiresAt > now));
   const codeSeconds = isVerificationSent && Number.isFinite(sentExpiresAt) ? Math.max(0, Math.ceil((sentExpiresAt - now) / 1000)) : undefined;
   const resendSeconds = retryAvailableAt !== null ? Math.max(0, Math.ceil((retryAvailableAt - now) / 1000)) : 0;
-  const isNicknameReserved = !isReservationUncertain
-    && nicknameReservation !== null
+  const isNicknameReserved = !isNicknameReservationDirty && !isReservationUncertain && !nicknameReservationError
+    && isEmailVerified && nicknameReservation !== null
+    && nicknameReservation.email === values.email
     && nicknameReservation.expiresAt > now
     && nicknameReservation.nickname === values.nickname;
+  const isEmailVerifiedNow = () => Boolean(emailVerification && emailVerification.email === values.email
+    && emailVerification.expiresAt > Date.now());
+  const isNicknameReservedFor = (nickname: string) => !isReservationUncertain && !nicknameReservationError
+    && isEmailVerifiedNow() && nicknameReservation !== null && nicknameReservation.email === values.email
+    && nicknameReservation.expiresAt > Date.now() && nicknameReservation.nickname === nickname;
+  const isNicknameReservedNow = () => !isNicknameReservationDirty && isNicknameReservedFor(values.nickname);
   const nicknameError = nicknameReservationError || (isReservationUncertain
     ? '예약 상태를 확인하지 못했습니다. 다시 확인해 주세요.'
     : '');
@@ -134,9 +163,15 @@ const SignupClient = () => {
   const clearNicknameReservation = () => {
     invalidateNicknameReservationRequest();
     setNicknameReservation(null);
+    setIsNicknameReservationDirty(false);
     setIsReservationUncertain(false);
     setNicknameReservationError('');
   };
+
+  useEffect(() => () => {
+    emailRequestVersion.current += 1;
+    reservationContextVersion.current += 1;
+  }, []);
 
   useEffect(() => {
     setIsHydrated(true);
@@ -186,7 +221,6 @@ const SignupClient = () => {
       clearSignupVerificationSnapshot();
       clearNicknameReservation();
       setEmailVerification(null);
-      setStep(1);
       setMessage('이메일 인증이 만료되었습니다. 다시 인증해주세요.');
     } else if (sentVerification?.expiresAt && parseEmailVerificationTime(sentVerification.expiresAt) <= now) {
       setSentVerification(null);
@@ -211,12 +245,18 @@ const SignupClient = () => {
       setRetryAvailableAt(null);
       setValues(previous => ({ ...previous, verificationCode: '' }));
       setNow(Date.now());
-      setStep(1);
+      mobileProgress.current = null;
+      mobileEmailDraft.current = null;
       setMessage('');
       setVerificationMessage('');
     };
     const handlePageShow = (event: PageTransitionEvent) => {
-      if (event.persisted) resetAuthFlow();
+      if (!event.persisted) return;
+      const destination = window.history.state?.pikumeSignupDestination;
+      if (destination === '/feed' || destination === '/login') {
+        setSignupComplete(null);
+        routerRef.current.replace(destination);
+      } else resetAuthFlow();
     };
     window.addEventListener('pageshow', handlePageShow);
     return () => window.removeEventListener('pageshow', handlePageShow);
@@ -225,6 +265,8 @@ const SignupClient = () => {
   useEffect(() => {
     if (pathname === '/signup') return;
     clearSignupVerificationSnapshot();
+    mobileProgress.current = null;
+    mobileEmailDraft.current = null;
     emailRequestVersion.current += 1;
     clearNicknameReservation();
     emailRequestPending.current = false;
@@ -238,7 +280,6 @@ const SignupClient = () => {
     setIsVerifyingCode(false);
     setMessage('');
     setVerificationMessage('');
-    setStep(1);
   }, [pathname]);
 
   useEffect(() => () => {
@@ -249,48 +290,20 @@ const SignupClient = () => {
 
   const isDesktop = useMediaQuery({ query: '(min-width: 768px)' });
 
-  const nextStep = () => {
-    if (isLoading) return;
-    if (!emailVerification || emailVerification.expiresAt <= Date.now()) {
-      setMessage('이메일 인증을 완료해주세요.');
-      return;
-    }
-    setMessage('');
-    setStep(step + 1);
-  };
-  const prevStep = () => {
-    if (isLoading) return;
-    setStep(step - 1);
-  };
-
   const validateEmail = (email: string) => {
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
     return emailRegex.test(email);
   }
 
-  const validatePassword = (password: string) => {
-    if (password.length < 8) {
-      return '비밀번호는 8자 이상이어야 합니다.';
-    }
-    if (!/(?=.*[a-z])/.test(password)) {
-      return '비밀번호는 소문자를 포함해야 합니다.';
-    }
-    if (!/(?=.*\d)/.test(password)) {
-      return '비밀번호는 숫자를 포함해야 합니다.';
-    }
-    if (!/(?=.*[@$!%*?&])/.test(password)) {
-      return '비밀번호는 특수문자(@$!%*?&)를 포함해야 합니다.';
-    }
-    return '';
-  }
 
   const handleChange = (input: string) => (e: { target: { value: string } }) => {
-    if (input === 'email' && signupPending.current) return;
+    if (signupPending.current || (input === 'nickname' && nicknameReservationPending.current)) return;
     const { value } = e.target;
-    if (input === 'nickname' && value !== values.nickname && nicknameReservationPending.current) {
-      invalidateNicknameReservationRequest();
-      setIsReservationUncertain(true);
-      setNicknameReservationError('');
+    if (input === 'nickname' && value !== values.nickname) setIsNicknameReservationDirty(true);
+    if (input === 'mobilePassword') {
+      setMessage('');
+      setValues(previous => ({ ...previous, password: value }));
+      return;
     }
     setMessage('');
     if (input === 'verificationCode') {
@@ -300,6 +313,7 @@ const SignupClient = () => {
     setValues(previous => ({ ...previous, [input]: value }));
 
     if (input === 'email') {
+      mobileEmailDraft.current = value;
       clearSignupVerificationSnapshot();
       emailRequestVersion.current += 1;
       clearNicknameReservation();
@@ -318,37 +332,21 @@ const SignupClient = () => {
       }
     }
 
-    if (input === 'password') {
-      const passwordError = validatePassword(value);
-      setErrors(prev => ({ ...prev, password: passwordError }));
-      
-      // 비밀번호 확인과 일치하는지 체크 (비밀번호 확인이 이미 입력된 경우)
-      if (values.passwordConfirm && value !== values.passwordConfirm) {
-        setErrors(prev => ({ ...prev, passwordConfirm: '비밀번호가 일치하지 않습니다.' }));
-      } else if (values.passwordConfirm && value === values.passwordConfirm) {
-        setErrors(prev => ({ ...prev, passwordConfirm: '' }));
-      }
-    }
 
-    if (input === 'passwordConfirm') {
-      if (value !== values.password) {
-        setErrors(prev => ({ ...prev, passwordConfirm: '비밀번호가 일치하지 않습니다.' }));
-      } else {
-        setErrors(prev => ({ ...prev, passwordConfirm: '' }));
-      }
-    }
   };
   
   const handleAgreeAllChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (signupPending.current) return;
     const { checked } = e.target;
-    setAgreements({
-      terms: checked,
-      privacy: checked,
-    });
+    setAgreements({ terms: checked, privacy: checked });
+    if (checked) setErrors(previous => ({ ...previous, terms: '', privacy: '' }));
   };
 
   const handleAgreementChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (signupPending.current) return;
     const { name, checked } = e.target;
+    if (name !== 'terms' && name !== 'privacy') return;
+    if (checked) setErrors(previous => ({ ...previous, [name]: '' }));
     setAgreements((prev) => ({
       ...prev,
       [name]: checked,
@@ -427,13 +425,13 @@ const SignupClient = () => {
     }
   };
 
-  const handleVerifyCode = async () => {
+  const handleVerifyCode = async (submittedCode = values.verificationCode) => {
     if (emailRequestPending.current || signupPending.current || nicknameReservationPending.current) return;
     if (!sentVerification || (sentVerification.expiresAt && parseEmailVerificationTime(sentVerification.expiresAt) <= Date.now())) {
       setMessage('인증코드를 다시 전송해주세요.');
       return;
     }
-    if (!values.verificationCode) {
+    if (!submittedCode) {
       setVerificationMessage('인증코드를 입력해주세요.');
       return;
     }
@@ -442,7 +440,7 @@ const SignupClient = () => {
     setIsVerifyingCode(true);
     setVerificationMessage('');
     try {
-      const response = await verifyCode({ email: values.email, code: values.verificationCode, type: 'SIGN_UP' });
+      const response = await verifyCode({ email: values.email, code: submittedCode, type: 'SIGN_UP' });
       if (requestVersion !== emailRequestVersion.current) return;
       const token = response?.emailVerificationToken;
       const serverExpiresAt = typeof response?.expiresAt === 'string' ? response.expiresAt : '';
@@ -510,6 +508,7 @@ const SignupClient = () => {
     activeReservationRequestId.current = requestId;
     nicknameReservationPending.current = true;
     setIsReservingNickname(true);
+    setIsNicknameReservationDirty(true);
     setMessage('');
     setNicknameReservationError('');
 
@@ -524,19 +523,24 @@ const SignupClient = () => {
         nickname,
       );
       if (!isCurrentRequest()) return;
-      const expiresAt = parseEmailVerificationTime(reservation.expiresAt);
-      if (!reservation.nickname || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
+      const expiresAt = typeof reservation?.expiresAt === 'string'
+        ? parseEmailVerificationTime(reservation.expiresAt) : Number.NaN;
+      if (typeof reservation?.nickname !== 'string' || !reservation.nickname.trim()
+        || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
+        setNicknameReservation(null);
         setIsReservationUncertain(true);
         setNicknameReservationError('예약 상태를 확인하지 못했습니다. 다시 확인해 주세요.');
         return;
       }
-      setNicknameReservation({ nickname: reservation.nickname, expiresAt });
+      setNicknameReservation({ email: requestEmail, nickname: reservation.nickname, expiresAt });
+      setIsNicknameReservationDirty(false);
       setIsReservationUncertain(false);
       setNicknameReservationError('');
       setValues(previous => ({ ...previous, nickname: reservation.nickname }));
       setNow(Date.now());
     } catch (error) {
       if (!isCurrentRequest()) return;
+      setNicknameReservation(null);
       const problem = getProblemDetail(error);
       const code = problem?.code;
       const status = getHttpStatus(error);
@@ -546,13 +550,12 @@ const SignupClient = () => {
         clearNicknameReservation();
         clearSignupVerificationSnapshot();
         setEmailVerification(null);
-        setStep(1);
         setMessage(getApiErrorMessage(error, '이메일 인증을 다시 완료해주세요.'));
       } else if (code === 'VERIFICATION_UNAVAILABLE') {
         setNicknameReservationError(getApiErrorMessage(error, '인증 상태를 확인할 수 없습니다. 잠시 후 다시 시도해 주세요.'));
       } else if (emailError) {
         setErrors(previous => ({ ...previous, email: emailError }));
-      } else if (status === 409 || isNicknameConflict(error)) {
+      } else if (isNicknameConflict(error)) {
         setNicknameReservationError(NICKNAME_CONFLICT_MESSAGE);
       } else if (status === 503 || status === undefined || (status !== undefined && status >= 500)) {
         setIsReservationUncertain(true);
@@ -569,7 +572,7 @@ const SignupClient = () => {
     }
   };
 
-  const handleSubmit = async () => {
+  const handleSubmit = async (mobile = false, characterDetails?: FixedCharacter) => {
     if (signupPending.current || emailRequestPending.current || nicknameReservationPending.current) return;
     if (isReservationUncertain) {
       setMessage('예약 상태를 확인하지 못했습니다. 닉네임 예약을 다시 확인해주세요.');
@@ -579,16 +582,22 @@ const SignupClient = () => {
       setMessage('이메일 인증을 완료해주세요.');
       return;
     }
+    if (!nicknameReservation || nicknameReservation.email !== values.email
+      || nicknameReservation.nickname !== values.nickname || nicknameReservation.expiresAt <= Date.now()
+      || isNicknameReservationDirty || nicknameReservationError) {
+      setNicknameReservationError('닉네임 중복을 확인해 주세요.');
+      return;
+    }
     if (!values.character) {
       setMessage('캐릭터를 선택해주세요.');
       return;
     }
-    const passwordError = validatePassword(values.password);
+    const passwordError = validateMobilePassword(values.password);
     if (passwordError) {
       setMessage(passwordError);
       return;
     }
-    if (values.password !== values.passwordConfirm) {
+    if (!mobile && values.password !== values.passwordConfirm) {
       setMessage('비밀번호가 일치하지 않습니다.');
       return;
     }
@@ -602,28 +611,77 @@ const SignupClient = () => {
     signupPending.current = true;
     emailRequestPending.current = true;
     setIsSubmitting(true);
-    let redirecting = false;
     try {
       const { verificationCode, passwordConfirm, ...signupData } = values;
-      await signup({ ...signupData, emailVerificationToken: emailVerification.token });
+      const submittedCharacter = [characterDetails, selectedCharacter.current]
+        .find(character => character && String(character.id) === signupData.character);
+      const response = await signup({ ...signupData, emailVerificationToken: emailVerification.token, agreements }, () => requestVersion === emailRequestVersion.current, () => {
+        if (emailVerification.expiresAt <= Date.now()) return 'email';
+        if (nicknameReservation.expiresAt <= Date.now()) return 'nickname';
+        return null;
+      });
       if (requestVersion !== emailRequestVersion.current) return;
+      if (!response.confirmed) {
+        setMessage('가입 결과를 확인하지 못했습니다. 자동으로 다시 제출하지 않았습니다. 로그인 화면에서 가입 여부를 확인해주세요.');
+        signupPending.current = false;
+        emailRequestPending.current = false;
+        return;
+      }
       clearSignupVerificationSnapshot();
       clearNicknameReservation();
       setEmailVerification(null);
-      router.push('/login');
-      redirecting = true;
+      setSentVerification(null);
+      const sessionReady = response.sessionReady;
+      const destination = sessionReady ? '/feed' : '/login';
+      const flowId = window.history.state?.pikumeSignupFlow ?? window.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
+      window.history.replaceState({ ...window.history.state, pikumeSignupFlow: flowId, pikumeSignupDestination: destination }, '', window.location.href);
+      try { sessionStorage.setItem('pikume:signup-completed-flow:v1', flowId); } catch { /* Storage is optional. */ }
+      setSignupComplete({ characterDetails: submittedCharacter, requiresLogin: !sessionReady });
+      emailRequestPending.current = false;
     } catch (error) {
       if (requestVersion !== emailRequestVersion.current) return;
+      if (error instanceof SignupPrerequisiteError) {
+        if (error.reason === 'email') {
+          clearSignupVerificationSnapshot();
+          clearNicknameReservation();
+          setEmailVerification(null);
+          setSentVerification(null);
+          setMessage('이메일 인증이 만료되었습니다. 다시 인증해주세요.');
+        } else {
+          clearNicknameReservation();
+          setNicknameReservationError('닉네임 중복을 다시 확인해 주세요.');
+        }
+        signupPending.current = false;
+        emailRequestPending.current = false;
+        return;
+      }
+      if (error instanceof SignupRequestNotSentError) {
+        signupPending.current = false;
+        emailRequestPending.current = false;
+        setMessage('가입 요청을 보내지 못했습니다. 가입 정보를 확인하고 다시 시도해 주세요.');
+        return;
+      }
+      if (error instanceof SignupSessionChangedError) {
+        signupPending.current = false;
+        emailRequestPending.current = false;
+        const session = getAuthSession();
+        if (useAuthStore.getState().isLoggedIn && session.token && !session.loggingOut && !session.uncertain) {
+          clearSignupVerificationSnapshot();
+          clearNicknameReservation();
+          routerRef.current.replace('/feed');
+        } else setMessage('로그인 상태가 변경되었습니다. 가입 정보를 확인하고 다시 시도해 주세요.');
+        return;
+      }
       const errorMessage = getApiErrorMessage(error, '회원가입에 실패했습니다.');
       const code = getProblemDetail(error)?.code;
       const emailError = getSignupEmailError(error);
-      if (code && ['TOKEN_INVALID', 'TOKEN_EXPIRED', 'TOKEN_ALREADY_USED', 'VERIFICATION_INVALID'].includes(code)) {
+      if ((code && ['TOKEN_INVALID', 'TOKEN_EXPIRED', 'TOKEN_ALREADY_USED', 'VERIFICATION_INVALID'].includes(code)) ||
+          getProblemDetail(error)?.type === 'https://api.pikume.com/problems/email-verification/verification-invalid') {
         clearSignupVerificationSnapshot();
         clearNicknameReservation();
         setEmailVerification(null);
         setSentVerification(null);
         setValues(previous => ({ ...previous, verificationCode: '' }));
-        setStep(1);
         setMessage(errorMessage);
       } else if (getHttpStatus(error) === 400 && getProblemDetail(error)?.fieldErrors?.emailVerificationToken) {
         clearNicknameReservation();
@@ -631,14 +689,26 @@ const SignupClient = () => {
         setEmailVerification(null);
         setSentVerification(null);
         setValues(previous => ({ ...previous, verificationCode: '' }));
-        setStep(1);
         setMessage(getApiErrorMessage(error, '이메일 인증이 필요합니다. 다시 인증해주세요.'));
+      } else if (getHttpStatus(error) === 400 && (getProblemDetail(error)?.fieldErrors?.['agreements.terms'] || getProblemDetail(error)?.fieldErrors?.['agreements.privacy'])) {
+        const fields = getProblemDetail(error)?.fieldErrors;
+        setErrors(previous => ({ ...previous, terms: fields?.['agreements.terms'] ?? '', privacy: fields?.['agreements.privacy'] ?? '' }));
+        setAgreements(previous => ({ ...previous,
+          ...(fields?.['agreements.terms'] ? { terms: false } : {}),
+          ...(fields?.['agreements.privacy'] ? { privacy: false } : {}) }));
       } else if (emailError) {
         setErrors(previous => ({ ...previous, email: emailError }));
-        setStep(1);
+      } else if (getHttpStatus(error) === 409 && (code === 'NICKNAME_RESERVATION_REQUIRED'
+        || getProblemDetail(error)?.type === 'https://api.pikume.com/problems/user/nickname-reservation-required')) {
+        clearNicknameReservation();
+        setNicknameReservationError('닉네임 중복을 다시 확인해 주세요.');
+      } else if (getHttpStatus(error) === 503 && (code === 'NICKNAME_RESERVATION_UNAVAILABLE'
+        || getProblemDetail(error)?.type === 'https://api.pikume.com/problems/nickname-reservation/unavailable')) {
+        clearNicknameReservation();
+        setIsReservationUncertain(true);
       } else if (isNicknameConflict(error)) {
+        setNicknameReservation(null);
         setNicknameReservationError(NICKNAME_CONFLICT_MESSAGE);
-        setStep(1);
       } else if (getHttpStatus(error) === undefined) {
         setMessage('가입 결과를 확인하지 못했습니다. 자동으로 다시 제출하지 않았습니다. 로그인 화면에서 가입 여부를 확인해주세요.');
       } else {
@@ -647,43 +717,87 @@ const SignupClient = () => {
       signupPending.current = false;
       emailRequestPending.current = false;
     } finally {
-      if (requestVersion === emailRequestVersion.current && !redirecting) {
+      if (requestVersion === emailRequestVersion.current) {
         setIsSubmitting(false);
         if (!signupPending.current) emailRequestPending.current = false;
       }
     }
   };
 
+  useEffect(() => {
+    if (!signupComplete || pathname !== '/signup') return;
+    const timer = window.setTimeout(() => routerRef.current.replace(signupComplete.requiresLogin ? '/login' : '/feed'), 1800);
+    const keepCompletionVisible = () => {
+      window.history.pushState({ ...window.history.state, pikumeSignupDestination: signupComplete.requiresLogin ? '/login' : '/feed' }, '', window.location.href);
+    };
+    window.addEventListener('popstate', keepCompletionVisible);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('popstate', keepCompletionVisible);
+    };
+  }, [signupComplete, pathname]);
+
+  useEffect(() => {
+    if (pathname !== '/signup') return;
+    const destination = window.history.state?.pikumeSignupDestination;
+    const flowId = window.history.state?.pikumeSignupFlow;
+    let completedFlow = false;
+    try { completedFlow = Boolean(flowId && sessionStorage.getItem('pikume:signup-completed-flow:v1') === flowId); } catch { /* Storage is optional. */ }
+    if (!signupComplete && !signupPending.current && (destination === '/feed' || destination === '/login')) {
+      routerRef.current.replace(destination);
+    } else if (!signupComplete && !signupPending.current && completedFlow) {
+      if (authStatus !== 'checking') routerRef.current.replace(isLoggedIn ? '/feed' : '/login');
+    } else if (isLoggedIn && !signupComplete && !signupPending.current) {
+      routerRef.current.replace('/');
+    }
+  }, [authStatus, isLoggedIn, signupComplete, pathname]);
+
+  useEffect(() => {
+    if (isHydrated && isDesktop && mobileProgress.current?.editing?.target !== 'email'
+      && mobileEmailDraft.current !== null && mobileEmailDraft.current !== values.email) {
+      handleChange('email')({ target: { value: mobileEmailDraft.current } });
+    }
+  // Apply the mobile draft when the desktop form takes over.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isHydrated, isDesktop]);
+
+  if (signupComplete) {
+    return <section className="mx-auto flex min-h-[100dvh] w-full max-w-[420px] flex-col px-6 max-[359px]:px-5 text-gray-950 dark:text-white" >
+      <SignupCompletion character={signupComplete.characterDetails} requiresLogin={signupComplete.requiresLogin} />
+    </section>;
+  }
+
   return (
-    <div className="flex flex-col items-center justify-center min-h-screen bg-white dark:bg-black">
-      <div className="w-full max-w-md md:max-w-4xl px-8 flex flex-col justify-center" style={{ minHeight: '80vh' }}>
-        <div className="w-full mb-10">
+    <div className={isDesktop && isHydrated ? "flex min-h-screen flex-col items-center justify-center bg-white dark:bg-black" : "min-h-[100dvh] bg-white dark:bg-black"}>
+      <div className={isDesktop && isHydrated ? "w-full max-w-md md:max-w-4xl px-8 flex flex-col justify-center min-h-[80vh]" : "mx-auto w-full md:max-w-4xl"}>
+        {isDesktop && isHydrated && <div className="w-full mb-10">
           <div className="relative text-center">
-            <Link href={isDesktop && isHydrated ? '/' : '#'} passHref className="xl:hidden">
-              <button onClick={!isDesktop && step === 2 ? prevStep : undefined} className="text-2xl font-bold absolute left-0 dark:text-white cursor-pointer xl:hidden">
-                &lt;
-              </button>
+            <Link href="/" className="text-2xl font-bold absolute left-0 dark:text-white cursor-pointer xl:hidden">
+              &lt;
             </Link>
             <h2 className="text-2xl font-bold inline-block dark:text-white">가입하기</h2>
           </div>
-        </div>
+        </div>}
 
         <div className={`w-full ${isDesktop && isHydrated ? 'flex items-center' : 'flex'}`}>
           {isDesktop && isHydrated ? (
             <DesktopView 
               handleChange={handleChange} 
               values={values} 
-              handleSubmit={handleSubmit} 
-              isLoading={isLoading} 
+              handleSubmit={() => handleSubmit(false, selectedCharacter.current)}
+              onCharacterSelected={character => { selectedCharacter.current = character; }}
+              isLoading={isLoading}
+              isSubmitting={isSubmitting}
               isEmailVerified={isEmailVerified}
               isVerificationSent={isVerificationSent}
               handleSendVerification={handleSendVerification}
-              handleVerifyCode={handleVerifyCode}
+              handleVerifyCode={() => handleVerifyCode()}
               verificationMessage={verificationMessage}
               agreements={agreements}
               handleAgreementChange={handleAgreementChange}
               handleAgreeAllChange={handleAgreeAllChange}
-              errors={errors}
+              errors={{ ...errors, password: values.password ? validateMobilePassword(values.password) : '',
+                passwordConfirm: values.passwordConfirm && values.passwordConfirm !== values.password ? '비밀번호가 일치하지 않습니다.' : '' }}
               emailDomains={emailDomains}
               isSendingVerification={isSendingVerification}
               isVerifyingCode={isVerifyingCode}
@@ -698,27 +812,37 @@ const SignupClient = () => {
             />
           ) : (
             <MobileView
-              step={step}
-              nextStep={nextStep}
+              message={message}
+              isSubmitting={isSubmitting}
+              onCodeComplete={code => handleVerifyCode(code)}
+              isNicknameReservedFor={isNicknameReservedFor}
+              isNicknameReservedNow={isNicknameReservedNow}
+              isEmailVerifiedNow={isEmailVerifiedNow}
+              restoreNicknameReservation={nickname => { if (isNicknameReservedFor(nickname)) setIsNicknameReservationDirty(false); }}
+              onMobileSubmit={character => handleSubmit(true, character)}
+              onCharacterSelected={character => { selectedCharacter.current = character; }}
+              resumeProgress={mobileProgress.current}
+              initialEmailDraft={mobileEmailDraft.current ?? values.email}
+              onEmailDraftChange={draft => { mobileEmailDraft.current = draft; }}
+              onProgress={progress => { if (isHydrated && !isDesktop) mobileProgress.current = progress; }}
+              mobilePasswordError={values.password ? validateMobilePassword(values.password) : ""}
+              validateMobilePassword={validateMobilePassword}
+              onClearMessage={() => setMessage('')}
               handleChange={handleChange}
               values={values}
-              handleSubmit={handleSubmit}
               isLoading={isLoading}
               isEmailVerified={isEmailVerified}
               isVerificationSent={isVerificationSent}
               handleSendVerification={handleSendVerification}
-              handleVerifyCode={handleVerifyCode}
               verificationMessage={verificationMessage}
               agreements={agreements}
               handleAgreementChange={handleAgreementChange}
               handleAgreeAllChange={handleAgreeAllChange}
               errors={errors}
-              emailDomains={emailDomains}
               isSendingVerification={isSendingVerification}
               isVerifyingCode={isVerifyingCode}
               resendSeconds={resendSeconds}
               codeSeconds={codeSeconds}
-              canReserveNickname={isEmailVerified}
               handleReserveNickname={handleReserveNickname}
               isReservingNickname={isReservingNickname}
               isNicknameReserved={isNicknameReserved}
@@ -727,7 +851,7 @@ const SignupClient = () => {
             />
           )}
         </div>
-        {message && (
+        {isDesktop && isHydrated && message && (
           <p
             className={`mt-4 whitespace-pre-line text-center ${
               message.includes('완료') || message.includes('발송') ? 'text-green-600' : 'text-red-600'

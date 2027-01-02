@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useId, useState } from 'react';
+import React, { useId, useLayoutEffect, useRef, useState } from 'react';
 import { Mail, Lock, User, KeyRound, Info } from 'lucide-react';
 import { AuthFormProps } from '@/types/auth';
 import PolicyModal from '@/components/common/PolicyModal';
@@ -22,6 +22,7 @@ const SignupForm = ({
   emailDomains = [],
   isSendingVerification,
   isLoading,
+  isSubmitting,
   isVerifyingCode,
   resendSeconds = 0,
   codeSeconds = 0,
@@ -35,10 +36,14 @@ const SignupForm = ({
     null,
   );
   const [showDomainTooltip, setShowDomainTooltip] = useState(false);
+  const policyTriggerRef = useRef<HTMLButtonElement | null>(null);
   const emailFeedbackId = useId();
   const nicknameFeedbackId = useId();
+  const termsFeedbackId = useId();
+  const privacyFeedbackId = useId();
 
-  const handleLabelClick = (type: 'terms' | 'privacy') => {
+  const handleLabelClick = (type: 'terms' | 'privacy', trigger: HTMLButtonElement) => {
+    policyTriggerRef.current = trigger;
     if (type === 'terms') {
       setModalContent({ title: '이용약관', content: termsOfService, type });
     } else {
@@ -46,12 +51,19 @@ const SignupForm = ({
     }
   };
 
+  useLayoutEffect(() => {
+    if (!modalContent && policyTriggerRef.current) {
+      policyTriggerRef.current.focus();
+      policyTriggerRef.current = null;
+    }
+  }, [modalContent]);
+
   const closeModal = () => {
     setModalContent(null);
   };
 
   const handleAgree = () => {
-    if (modalContent) {
+    if (modalContent && !isSubmitting) {
       handleAgreementChange({
         target: { name: modalContent.type, checked: true },
       } as React.ChangeEvent<HTMLInputElement>);
@@ -199,6 +211,7 @@ const SignupForm = ({
               id="agree-all"
               name="agree-all"
               type="checkbox"
+              disabled={isSubmitting}
               className="h-4 w-4 text-piku-blue focus:ring-piku-blue border-gray-300 rounded"
               onChange={handleAgreeAllChange}
               checked={agreements?.terms && agreements?.privacy}
@@ -214,6 +227,9 @@ const SignupForm = ({
                 type="checkbox"
                 id="terms"
                 name="terms"
+                aria-invalid={Boolean(errors?.terms)}
+                aria-describedby={errors?.terms ? termsFeedbackId : undefined}
+                disabled={isSubmitting}
                 className="h-5 w-5"
                 checked={agreements?.terms}
                 onChange={handleAgreementChange}
@@ -222,16 +238,24 @@ const SignupForm = ({
                 이용약관 동의
               </label>
             </div>
-            <button type="button" onClick={() => handleLabelClick('terms')} className="text-sm text-blue-500 hover:underline cursor-pointer">
+            <button type="button" onClick={event => handleLabelClick('terms', event.currentTarget)} disabled={isSubmitting} className="text-sm text-blue-500 hover:underline cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed">
               보기
             </button>
           </div>
+          {errors?.terms && (
+            <p id={termsFeedbackId} className="ml-8 mt-1 text-xs text-red-500" role="alert">
+              {errors.terms}
+            </p>
+          )}
           <div className="flex items-center justify-between">
             <div className="flex items-center">
               <input
                 type="checkbox"
                 id="privacy"
                 name="privacy"
+                aria-invalid={Boolean(errors?.privacy)}
+                aria-describedby={errors?.privacy ? privacyFeedbackId : undefined}
+                disabled={isSubmitting}
                 className="h-5 w-5"
                 checked={agreements?.privacy}
                 onChange={handleAgreementChange}
@@ -240,10 +264,15 @@ const SignupForm = ({
                 개인정보 취급방침 동의
               </label>
             </div>
-            <button type="button" onClick={() => handleLabelClick('privacy')} className="text-sm text-blue-500 hover:underline cursor-pointer">
+            <button type="button" onClick={event => handleLabelClick('privacy', event.currentTarget)} disabled={isSubmitting} className="text-sm text-blue-500 hover:underline cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed">
               보기
             </button>
           </div>
+          {errors?.privacy && (
+            <p id={privacyFeedbackId} className="ml-8 mt-1 text-xs text-red-500" role="alert">
+              {errors.privacy}
+            </p>
+          )}
         </div>
       </form>
       {modalContent && (

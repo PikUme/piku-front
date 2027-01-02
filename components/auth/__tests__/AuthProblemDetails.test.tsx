@@ -1,9 +1,11 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { render } from './signupTestUtils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NETWORK_ERROR_MESSAGE } from '@/lib/utils/apiError';
 import LoginClient from '../LoginClient';
 import SignupClient from '../SignupClient';
 import PasswordResetClient from '../PasswordResetClient';
+import useAuthStore from '@/components/store/authStore';
 
 const { mockPush, mockBack, login, sendSignUpVerificationEmail, sendVerificationCode } =
   vi.hoisted(() => ({
@@ -18,6 +20,7 @@ vi.mock('next/navigation', () => ({
   usePathname: () => '/signup',
   useRouter: () => ({
     push: mockPush,
+    replace: mockPush,
     back: mockBack,
   }),
 }));
@@ -39,6 +42,9 @@ vi.mock('@/lib/api/auth', () => ({
 describe('Auth Problem Details migration', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    window.localStorage.clear();
+    window.history.replaceState({}, '', window.location.href);
+    useAuthStore.setState({ authStatus: 'anonymous', isLoggedIn: false, user: null });
   });
 
   it('로그인 네트워크 오류 메시지는 줄바꿈을 보존해 보여준다', async () => {
@@ -86,9 +92,8 @@ describe('Auth Problem Details migration', () => {
       data: {
         user: {
           id: 'user-1',
-          email: 'tester@example.com',
           nickname: '테스터',
-          avatar: '',
+          avatarUrl: '/cat.png',
         },
       },
     });
@@ -114,10 +119,10 @@ describe('Auth Problem Details migration', () => {
 
     render(<SignupClient />);
 
-    fireEvent.change(screen.getByPlaceholderText('이메일을 입력해주세요'), {
+    fireEvent.change(screen.getByLabelText('이메일'), {
       target: { value: 'tester@example.com' },
     });
-    fireEvent.click(screen.getByRole('button', { name: '전송' }));
+    fireEvent.click(screen.getByRole('button', { name: '인증번호 받기' }));
 
     expect(
       await screen.findByText('인증 메일 발송에 실패했습니다.'),
@@ -129,10 +134,10 @@ describe('Auth Problem Details migration', () => {
 
     render(<SignupClient />);
 
-    fireEvent.change(screen.getByPlaceholderText('이메일을 입력해주세요'), {
+    fireEvent.change(screen.getByLabelText('이메일'), {
       target: { value: 'tester@example.com' },
     });
-    fireEvent.click(screen.getByRole('button', { name: '전송' }));
+    fireEvent.click(screen.getByRole('button', { name: '인증번호 받기' }));
 
     const message = await screen.findByText(
       (_, element) => element?.textContent === NETWORK_ERROR_MESSAGE,
@@ -181,7 +186,7 @@ describe('Auth Problem Details migration', () => {
     unmountLogin();
 
     const { unmount: unmountSignup } = render(<SignupClient />);
-    expect(screen.getByRole('button', { name: '<' })).toHaveClass('xl:hidden');
+    expect(screen.getByRole('link', { name: '뒤로 가기' })).toHaveAttribute('href', '/');
     unmountSignup();
 
     render(<PasswordResetClient />);

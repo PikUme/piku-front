@@ -77,16 +77,26 @@ const transact = async (expected?: AuthSession, next?: AuthSession): Promise<Aut
 export const hasSharedSessionLedger = () => !sharedUnavailable;
 
 // 쿠키 변경 잠금 안에서 호출한다. 원장과 브라우저 사본이 다르면 자격을 사용하지 않는다.
-export const commitAuthSession = async (next: AuthSession, expected: AuthSession, verified = false) => {
+export const commitAuthSession = async (next: AuthSession, expected: AuthSession, verified = false, isCurrent: () => boolean = () => true) => {
   const previous = tabRecord;
+  if (!isCurrent()) throw new AuthSessionChangedError();
   await transact(expected, next);
+  if (!isCurrent()) {
+    // 저장 중 화면을 떠났으면 동일 세션과 버전일 때만 이전 상태로 복구한다.
+    try { await transact(next, expected); } catch { /* 새 세션은 보존한다. */ }
+    throw new AuthSessionChangedError();
+  }
   tabVerified = verified || Boolean(tabVerified && previous && previous.id === next.id &&
     previous.revision === next.revision && previous.token === next.token);
   try { writeAuthSession(next); }
   catch (error) {
     tabVerified = false;
-    const invalid = { id: 'invalid', revision: 0, token: null, generation: next.generation };
-    try { await transact(next, invalid); } catch { /* 원장 확인 실패 시에도 자격을 사용하지 않는다. */ }
+    // 익명 상태에서 첫 사본 저장만 실패했다면 전송 전 상태로 되돌린다.
+    // 기존 유효 자격이나 바뀐 사본은 복원하지 않는다.
+    const mirror = getAuthSession();
+    const recovery = !next.token && !expected.token && !expected.loggingOut && equal(mirror, expected)
+      ? expected : { id: 'invalid', revision: 0, token: null, generation: next.generation };
+    try { await transact(next, recovery); } catch { /* 다른 세션은 보존한다. */ }
     throw error;
   }
 };
@@ -150,7 +160,11 @@ export const markLedgerLoggingOut = async (session: AuthSession) => {
 // 일반 요청도 브라우저 사본이 공유 원장의 현재 자격과 일치해야 한다.
 export const assertSessionCurrent = async (expected: AuthSession, allowUnrecorded = false) => {
   const record = await transact();
+  // 이전 저장 실패로 남은 무효 원장은 익명 사본에서 명시적으로 시작하는 가입만 복구할 수 있다.
+  const recoverAnonymous = allowUnrecorded && record?.id === 'invalid' && !record.token &&
+    !record.loggingOut && !expected.token && !expected.loggingOut &&
+    (expected.id === 'legacy' || expected.id === 'invalid');
   if ((record?.loggingOut && !allowUnrecorded) || !equal(getAuthSession(), expected) || (sharedUnavailable && !tabVerified && !allowUnrecorded) ||
-      (record ? !equal(record, expected) : !allowUnrecorded))
+      (record ? !equal(record, expected) && !recoverAnonymous : !allowUnrecorded))
     throw new AuthSessionChangedError();
 };

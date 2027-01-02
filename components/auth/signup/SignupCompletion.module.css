@@ -1,0 +1,86 @@
+.completionContent {
+  min-height: 0;
+}
+
+.completionCharacter {
+  margin-bottom: 92px;
+}
+
+.ripples {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+
+.ripple {
+  position: absolute;
+  width: 280px;
+  height: 280px;
+  box-sizing: border-box;
+  border: 2px solid #ff922b;
+  border-radius: 50%;
+  opacity: 0;
+  animation: completion-ripple 1050ms ease-out forwards, completion-ripple-opacity 1050ms linear forwards;
+}
+
+.secondRipple {
+  animation-delay: 220ms;
+}
+
+@keyframes completion-ripple {
+  from {
+    transform: scale(0.34);
+  }
+  to {
+    transform: scale(1);
+  }
+}
+
+@keyframes completion-ripple-opacity {
+  0% {
+    opacity: 0.5;
+  }
+  51% {
+    opacity: 0.32;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ripples {
+    display: none;
+  }
+}
+
+@media (max-height: 519px) {
+  .completionContent {
+    --completion-ripple-size: clamp(160px, 60dvh, 280px);
+    padding-top: calc(var(--completion-ripple-size) / 2 - 60px);
+  }
+
+  .completionCharacter {
+    margin-bottom: calc(var(--completion-ripple-size) / 2 - 52px);
+  }
+
+  .ripple {
+    width: var(--completion-ripple-size);
+    height: var(--completion-ripple-size);
+    animation-name: completion-ripple-compact, completion-ripple-opacity;
+  }
+
+}
+
+@keyframes completion-ripple-compact {
+  from {
+    width: 95px;
+    height: 95px;
+  }
+  to {
+    width: var(--completion-ripple-size);
+    height: var(--completion-ripple-size);
+  }
+}
