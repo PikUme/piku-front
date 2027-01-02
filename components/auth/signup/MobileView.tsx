@@ -175,10 +175,12 @@ function MobileView({
   stepRef.current = step;
 
   useEffect(() => {
-    const existing = window.history.state?.pikumeSignupFlow as string | undefined;
+    // 새로고침으로 시작한 흐름은 이전 문서의 단계 이력을 상속하지 않는다.
+    const existing = resumeProgress ? window.history.state?.pikumeSignupFlow as string | undefined : undefined;
     const id = existing || window.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`;
     flowId.current = id;
-    window.history.replaceState({ ...window.history.state, pikumeSignupFlow: id, pikumeSignupIndex: historyIndex.current }, '', window.location.href);
+    window.history.replaceState({ ...window.history.state, pikumeSignupFlow: id,
+      pikumeSignupStep: stepRef.current, pikumeSignupIndex: historyIndex.current }, '', window.location.href);
   }, []);
 
   const navigate = (target: Step, replace = false, preserveMessage = false) => {
@@ -187,6 +189,7 @@ function MobileView({
     setShowPassword(false);
     if (!preserveMessage) onClearMessage();
     const destination = safeStep(target);
+    if (destination === 'email') setEmailDraft(values.email);
     setStep(destination);
     if (typeof window !== 'undefined') {
       const earlier = replace ? historySteps.current.lastIndexOf(destination, historyIndex.current - 1) : -1;
@@ -231,6 +234,19 @@ function MobileView({
 
   useEffect(() => {
     const onPop = (event: PopStateEvent) => {
+      if (event.state?.pikumeSignupFlow && event.state.pikumeSignupFlow !== flowId.current) {
+        // 이전 문서의 가입 단계는 현재 문서의 뒤로가기 대상으로 사용하지 않는다.
+        recovering.current = false;
+        editing.current = null;
+        historySteps.current = ['email'];
+        historyIndex.current = 0;
+        window.history.replaceState({ ...event.state, pikumeSignupFlow: flowId.current,
+          pikumeSignupStep: 'email', pikumeSignupIndex: 0 }, '', window.location.href);
+        setEmailDraft(values.email);
+        setStep('email');
+        onProgress({ step: 'email', completed, editing: null, historySteps: ['email'], historyIndex: 0 });
+        return;
+      }
       const index = event.state?.pikumeSignupIndex;
       if (Number.isInteger(index) && index >= 0) historyIndex.current = index;
       const automaticRecovery = recovering.current;
@@ -415,7 +431,8 @@ function MobileView({
   const back = () => {
     if (step === 'email' && !editing.current) return;
     if (!window.history.state?.pikumeSignupStep && cancelEdit()) return;
-    if (window.history.state?.pikumeSignupStep === step) window.history.back();
+    if (historyIndex.current > 0 && window.history.state?.pikumeSignupFlow === flowId.current &&
+        window.history.state?.pikumeSignupStep === step) window.history.back();
     else navigate(order[Math.max(0, order.indexOf(step as AnswerStep) - 1)] ?? 'email', true);
   };
   const edit = (target: AnswerStep) => {

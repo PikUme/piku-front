@@ -17,7 +17,7 @@ import MobileView, { type MobileProgress } from './signup/MobileView';
 import DesktopView from './signup/DesktopView';
 import SignupCompletion from './signup/SignupCompletion';
 import useAuthStore from '@/components/store/authStore';
-import { SignupPrerequisiteError, SignupSessionChangedError } from '@/lib/api/auth';
+import { SignupPrerequisiteError, SignupRequestNotSentError, SignupSessionChangedError } from '@/lib/api/auth';
 import { getAuthSession } from '@/lib/auth/sessionCoordinator';
 import {
   AuthValues,
@@ -653,6 +653,12 @@ const SignupClient = () => {
         }
         signupPending.current = false;
         emailRequestPending.current = false;
+        return;
+      }
+      if (error instanceof SignupRequestNotSentError) {
+        signupPending.current = false;
+        emailRequestPending.current = false;
+        setMessage('가입 요청을 보내지 못했습니다. 가입 정보를 확인하고 다시 시도해 주세요.');
         return;
       }
       if (error instanceof SignupSessionChangedError) {

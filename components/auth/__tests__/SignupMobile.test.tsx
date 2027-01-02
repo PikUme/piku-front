@@ -260,6 +260,24 @@ describe('모바일 웹 가입', () => {
     expect(post.mock.calls.filter(([url]) => url === '/auth/signup')).toHaveLength(0);
   });
 
+  it('캐릭터 단계에서 새로고침한 뒤 비밀번호 뒤로가기는 새 흐름의 이메일로 돌아간다', async () => {
+    const first = render(<SignupClient />);
+    await toCharacter();
+    first.unmount();
+    window.__pikumeSignupDocumentContext = { initialPathname: '/signup', navigationType: 'reload', restoreAllowed: null };
+    await act(async () => render(<SignupClient />));
+    expect(screen.getByLabelText('비밀번호', { exact: true })).toBeInTheDocument();
+    change('비밀번호', 'password1!');
+    await click('뒤로 가기');
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 80)); });
+    expect(screen.getByLabelText('이메일', { exact: true })).toHaveValue('tester@example.test');
+    expect(screen.queryByLabelText('닉네임', { exact: true })).not.toBeInTheDocument();
+    await act(async () => fireEvent(window, new PopStateEvent('popstate', { state: {
+      pikumeSignupFlow: 'previous-document', pikumeSignupStep: 'agreements', pikumeSignupIndex: 4,
+    } })));
+    expect(screen.getByLabelText('이메일', { exact: true })).toHaveValue('tester@example.test');
+  });
+
   it('데스크톱 인증 후 모바일 비밀번호 뒤로가기는 이메일 입력으로 돌아간다', async () => {
     media.desktop = true;
     const view = render(<SignupClient />);

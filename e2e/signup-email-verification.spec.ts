@@ -279,7 +279,7 @@ test('모바일 예약 503은 재확인 전 가입을 막는다', async ({ page 
   await expect(page.getByText(/예약 상태를 확인하지 못했습니다/)).toBeVisible();
   await expect(page.getByRole('button', { name: '다음' })).toBeDisabled();
   await page.getByRole('button', { name: '중복 확인' }).click();
-  expect(calls.filter(call => call.path === '/api/auth/signup/nickname-reservations')).toHaveLength(2);
+  await expect.poll(() => calls.filter(call => call.path === '/api/auth/signup/nickname-reservations').length).toBe(2);
   expect(calls.filter(call => call.path === '/api/auth/signup')).toHaveLength(0);
 });
 
@@ -301,7 +301,7 @@ test('가입 경로를 나갔다 브라우저 뒤로가기로 돌아오면 화�
   await mockAuthApi(page);
   await page.goto('/signup');
   await sendAndVerify(page);
-  await page.locator('a[href="/"] button').click();
+  await page.locator('a[href="/"]').click();
   await expect(page).toHaveURL(/\/$/);
   await expect.poll(() => page.evaluate(key => sessionStorage.getItem(key), verificationSnapshotKey)).toBeNull();
   expect(await page.evaluate(key => sessionStorage.getItem(key), verificationSnapshotKey)).toBeNull();

@@ -35,6 +35,10 @@ export class SignupSessionChangedError extends Error {
   }
 }
 
+export class SignupRequestNotSentError extends Error {
+  constructor() { super('가입 요청을 보내지 못했습니다.'); this.name = 'SignupRequestNotSentError'; }
+}
+
 export class SignupPrerequisiteError extends Error {
   constructor(public readonly reason: 'email' | 'nickname') { super('가입 정보를 다시 확인해 주세요.'); }
 }
@@ -44,6 +48,7 @@ type SignupResponse = MessageResponse & { user?: { id: string; nickname: string;
 export const signup = (data: SignupData, isCurrent: () => boolean = () => true, prerequisite: () => 'email' | 'nickname' | null = () => null) => {
   const expected = getAuthSession();
   const finishAttempt = beginLocalLoginAttempt();
+  let sent = false;
   return withAuthCookieLock(async () => {
     const current = getAuthSession();
     const anonymousRecovery = useAuthStore.getState().authStatus === 'anonymous' &&
@@ -64,6 +69,7 @@ export const signup = (data: SignupData, isCurrent: () => boolean = () => true, 
     const reason = prerequisite();
     if (reason) throw new SignupPrerequisiteError(reason);
     const { character, ...rest } = data;
+    sent = true;
     const response = await api.post<SignupResponse>('/auth/signup', {
       ...rest, fixedCharacterId: Number(character),
     }, { headers: { 'Cache-Control': 'no-store', 'Device-Id': deviceId }, skipAuthRefresh: true });
@@ -100,6 +106,10 @@ export const signup = (data: SignupData, isCurrent: () => boolean = () => true, 
       }
     }
     return { confirmed, sessionReady };
+  }).catch(error => {
+    if (!sent && !(error instanceof SignupSessionChangedError) && !(error instanceof SignupPrerequisiteError))
+      throw new SignupRequestNotSentError();
+    throw error;
   }).finally(finishAttempt);
 };
 

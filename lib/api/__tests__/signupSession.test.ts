@@ -127,3 +127,19 @@ it('본인 확인 중 화면 이탈은 가입 세션을 저장하지 않는다',
   await expect(signup(data, () => current)).resolves.toEqual({ confirmed: true, sessionReady: false });
   expect(getAuthSession().token).toBeNull();
 });
+
+
+it('가입 전 저장 실패는 전송 실패로 분류하고 수동 재시도만 POST한다', async () => {
+  const { signup, SignupRequestNotSentError } = await import('../auth');
+  const originalSet = Storage.prototype.setItem;
+  let fail = true;
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+    if (key === 'piku-auth-session-v1' && fail) { fail = false; throw new Error('storage'); }
+    originalSet.call(this, key, value);
+  });
+  mocks.post.mockResolvedValue(success);
+  await expect(signup(data)).rejects.toBeInstanceOf(SignupRequestNotSentError);
+  expect(mocks.post).not.toHaveBeenCalled();
+  await expect(signup(data)).resolves.toEqual({ confirmed: true, sessionReady: true });
+  expect(mocks.post).toHaveBeenCalledTimes(1);
+});
