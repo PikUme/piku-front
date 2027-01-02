@@ -93,9 +93,33 @@ export const writeAuthSession = (session: AuthSession) => {
   // 하나의 값을 세대와 토큰의 원자적인 기준으로 사용한다.
   const { loggingOut, ...stored } = session;
   if (loggingOut && localStorage.getItem(LOGOUT_KEY + session.id) === null) markSessionLoggingOut(session);
-  localStorage.setItem(SESSION_KEY, JSON.stringify(stored));
-  if (session.token) localStorage.setItem(AUTH_TOKEN_KEY, session.token);
-  else localStorage.removeItem(AUTH_TOKEN_KEY);
+  const serialized = JSON.stringify(stored);
+  localStorage.setItem(SESSION_KEY, serialized);
+  try {
+    if (session.token) localStorage.setItem(AUTH_TOKEN_KEY, session.token);
+    else localStorage.removeItem(AUTH_TOKEN_KEY);
+  } catch (error) {
+    // 두 번째 저장이 실패하면 새 사본과 구 토큰 모두 다음 문서에서 선택되지 않게 한다.
+    // 잠금 중에도 다른 세션이 관찰되면 그 사본은 보존한다.
+    try {
+      if (localStorage.getItem(SESSION_KEY) === serialized) {
+        const invalid = JSON.stringify({ id: 'invalid', revision: 0, token: null, generation: session.generation });
+        try {
+          localStorage.setItem(SESSION_KEY, invalid);
+          if (localStorage.getItem(SESSION_KEY) === invalid) localStorage.removeItem(AUTH_TOKEN_KEY);
+        } catch {
+          // 무효 표시를 쓸 수 없으면 구 토큰부터 제거한 뒤 본인 사본만 삭제한다.
+          if (localStorage.getItem(SESSION_KEY) === serialized) {
+            localStorage.removeItem(AUTH_TOKEN_KEY);
+            if (localStorage.getItem(SESSION_KEY) === serialized && localStorage.getItem(AUTH_TOKEN_KEY) === null)
+              localStorage.removeItem(SESSION_KEY);
+          }
+        }
+      }
+    } catch { /* 저장소 자체가 중단되면 이 문서의 원장에서도 사용을 막는다. */ }
+    window.dispatchEvent?.(new Event('piku-auth-session'));
+    throw error;
+  }
   window.dispatchEvent?.(new Event('piku-auth-session'));
 };
 

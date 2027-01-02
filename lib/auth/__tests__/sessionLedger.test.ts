@@ -294,4 +294,74 @@ describe('공통 인증 원장', () => {
     await expect(ledger.verifyNotificationSession(b, 'b')).rejects.toThrow();
     await expect(ledger.assertNotificationSession(b, 'b')).rejects.toThrow();
   });
+
+  it('두 번째 토큰 저장 실패 뒤 새 문서는 후보와 구 토큰을 선택하지 않고 명시적 로그인으로 복구한다', async () => {
+    vi.stubGlobal('indexedDB', undefined);
+    vi.stubGlobal('navigator', { locks: { request: async (_name: string, work: () => unknown) => work() } });
+    const coordinator = await import('../sessionCoordinator');
+    const a = coordinator.newAuthSession('token-a', 'a');
+    coordinator.writeAuthSession(a);
+    const ledger = await import('../sessionLedger');
+    await ledger.verifyNotificationSession(a, 'a');
+    const { default: api } = await import('@/lib/api/api');
+    const adapter = vi.fn(async (config: import('axios').InternalAxiosRequestConfig) => {
+      const id = JSON.parse(config.data).email === 'b@example.test' ? 'b' : 'c';
+      return { config, status: 200, statusText: 'OK', headers: { authorization: 'Bearer token-' + id },
+        data: { user: { id, email: id + '@example.test', nickname: id, avatar: '' } } };
+    });
+    api.defaults.adapter = adapter;
+    const originalSet = Storage.prototype.setItem;
+    const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+      if (key === 'am' && value === 'token-b') throw new DOMException('full', 'QuotaExceededError');
+      originalSet.call(this, key, value);
+    });
+    const { login } = await import('@/lib/api/auth');
+    await expect(login({ email: 'b@example.test', password: 'test' })).rejects.toThrow();
+    expect(coordinator.getAuthSession()).toMatchObject({ id: 'invalid', token: null });
+    expect(localStorage.getItem('am')).toBeNull();
+    set.mockRestore();
+    verify.mockClear();
+
+    vi.resetModules(); // 새 문서처럼 탭 메모리 원장도 초기화한다.
+    const fresh = await import('../sessionCoordinator');
+    const freshLedger = await import('../sessionLedger');
+    expect(fresh.getAuthSession()).toMatchObject({ id: 'invalid', token: null });
+    await expect(freshLedger.verifyNotificationSession(fresh.getAuthSession(), 'b')).rejects.toThrow();
+    expect(verify).not.toHaveBeenCalled();
+    const { default: freshApi } = await import('@/lib/api/api');
+    freshApi.defaults.adapter = adapter;
+    const { login: retryLogin } = await import('@/lib/api/auth');
+    await retryLogin({ email: 'c@example.test', password: 'test' });
+    expect(fresh.getAuthSession()).toMatchObject({ token: 'token-c', userId: 'c' });
+    await freshLedger.assertNotificationSession(fresh.getAuthSession(), 'c');
+    expect(verify).toHaveBeenCalledTimes(1);
+  });
+
+  it('두 번째 저장 실패 사이 다른 탭이 바꾼 세션은 무효화하지 않는다', async () => {
+    vi.stubGlobal('indexedDB', undefined);
+    const coordinator = await import('../sessionCoordinator');
+    const a = coordinator.newAuthSession('token-a', 'a');
+    coordinator.writeAuthSession(a);
+    const ledger = await import('../sessionLedger');
+    // 공유 원장 없이도 원래 탭의 기준을 먼저 확인한다.
+    const originalSet = Storage.prototype.setItem;
+    vi.stubGlobal('navigator', { locks: { request: async (_name: string, work: () => unknown) => work() } });
+    await ledger.verifyNotificationSession(a, 'a');
+    const b = coordinator.newAuthSession('token-b', 'b'), c = coordinator.newAuthSession('token-c', 'c');
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+      if (key === 'am' && value === 'token-b') {
+        originalSet.call(this, 'piku-auth-session-v1', JSON.stringify(c));
+        originalSet.call(this, 'am', c.token!);
+        throw new DOMException('full', 'QuotaExceededError');
+      }
+      originalSet.call(this, key, value);
+    });
+    await expect(ledger.commitAuthSession(b, a, true)).rejects.toThrow();
+    expect(coordinator.getAuthSession()).toMatchObject({ id: c.id, token: 'token-c' });
+    expect(localStorage.getItem('am')).toBe('token-c');
+    vi.resetModules();
+    const fresh = await import('../sessionCoordinator');
+    expect(fresh.getAuthSession()).toMatchObject({ id: c.id, token: 'token-c' });
+  });
+
 });

@@ -85,7 +85,7 @@ export const commitAuthSession = async (next: AuthSession, expected: AuthSession
   try { writeAuthSession(next); }
   catch (error) {
     tabVerified = false;
-    const invalid = { id: 'invalid', revision: 0, token: null };
+    const invalid = { id: 'invalid', revision: 0, token: null, generation: next.generation };
     try { await transact(next, invalid); } catch { /* 원장 확인 실패 시에도 자격을 사용하지 않는다. */ }
     throw error;
   }
