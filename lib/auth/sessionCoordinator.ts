@@ -4,6 +4,16 @@ const SESSION_KEY = 'piku-auth-session-v1';
 const LOCK_NAME = 'piku-auth-cookie-v1';
 const LOGOUT_KEY = 'piku-auth-logout-v1:';
 const pendingLogouts = new Map<string, string | undefined>();
+let loginAttempts = 0;
+export const isLoginAttemptPending = () => loginAttempts > 0;
+export const beginLocalLoginAttempt = () => {
+  loginAttempts++;
+  window.dispatchEvent?.(new Event('piku-auth-session'));
+  return () => {
+    loginAttempts--;
+    window.dispatchEvent?.(new Event('piku-auth-session'));
+  };
+};
 
 export interface AuthSession {
   id: string;

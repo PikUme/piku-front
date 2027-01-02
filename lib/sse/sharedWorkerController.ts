@@ -58,6 +58,12 @@ const getSseErrorStatus = (event: unknown): number | undefined => {
 const isAuthErrorStatus = (status: number | undefined): boolean =>
   status === 401 || status === 403;
 
+// 메시지의 구조화 복제로 객체가 바뀌어도 같은 자격인지 비교한다.
+const sameCredential = (a?: AuthSession, b?: AuthSession) => Boolean(a && b &&
+  a.id === b.id && a.userId === b.userId && a.revision === b.revision && a.token === b.token &&
+  !!a.loggingOut === !!b.loggingOut && !!a.uncertain === !!b.uncertain &&
+  !!a.transitioning === !!b.transitioning && a.failureId === b.failureId);
+
 const normalizeUnreadCount = (count: number): number =>
   Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
 
@@ -180,11 +186,14 @@ export const createSseSharedWorkerController = ({
       broadcast({ type: 'SET_UNREAD_COUNT', count: unreadCount });
     };
 
+    let messageQueue = Promise.resolve();
     eventSource.onmessage = event => {
       if (!isSessionCurrent || !session) { receiveMessage(event); return; }
       const owner = session;
-      void isSessionCurrent(owner).then(valid => {
-        if (valid && session === owner && eventSource === source) receiveMessage(event);
+      // 초기 배지와 후속 증가의 순서를 원장 확인 지연 중에도 유지한다.
+      messageQueue = messageQueue.then(async () => {
+        const valid = await isSessionCurrent(owner);
+        if (valid && sameCredential(session, owner) && eventSource === source) receiveMessage(event);
       }).catch(() => {});
     };
 
@@ -218,7 +227,7 @@ export const createSseSharedWorkerController = ({
     const attempt = ++pendingConnection;
     if (!owner || owner.loggingOut || owner.uncertain) return;
     void isSessionCurrent(owner).then(valid => {
-      if (attempt !== pendingConnection || session !== owner) return;
+      if (attempt !== pendingConnection || !sameCredential(session, owner)) return;
       if (valid) connectNow();
       else { clearReconnectTimeout(); clearRefreshTimeout(); closeEventSource(); token = null; }
     }).catch(() => { if (attempt === pendingConnection) { closeEventSource(); token = null; } });

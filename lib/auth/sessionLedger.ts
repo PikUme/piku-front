@@ -1,10 +1,13 @@
-import { getAuthSession, sameSession, writeAuthSession, AuthSessionChangedError, type AuthSession } from './sessionCoordinator';
+import { getAuthSession, newAuthSession, sameSession, writeAuthSession, AuthSessionChangedError, type AuthSession } from './sessionCoordinator';
 import { verifyBearerUser } from './verifyBearer';
 
 const DB = 'piku-auth-ledger-v1';
+// 공유 저장소가 없을 때도 문서가 처음 본 세션을 기준으로 삼는다.
+const initialTabRecord = getAuthSession();
 let tabRecord: AuthSession | null = null;
 let tabVerified = false;
 let sharedUnavailable = typeof indexedDB === 'undefined';
+if (sharedUnavailable) tabRecord = initialTabRecord;
 const equal = (a: AuthSession, b: AuthSession) => sameSession(a, b) &&
   a.revision === b.revision && a.token === b.token && a.userId === b.userId &&
   !!a.uncertain === !!b.uncertain && !!a.transitioning === !!b.transitioning &&
@@ -31,7 +34,7 @@ const transact = async (expected?: AuthSession, next?: AuthSession): Promise<Aut
   try { db = await open(); }
   catch {
     sharedUnavailable = true;
-    tabRecord = null;
+    tabRecord = initialTabRecord;
     tabVerified = false;
     return transact(expected, next);
   }
@@ -77,7 +80,20 @@ export const commitAuthSession = async (next: AuthSession, expected: AuthSession
   }
 };
 
-// 기존 로그인은 본인 조회로 확인한 뒤에만 원장에 이행한다.
+// 명시적 로그인은 잠금 안에서 원장을 기준으로 새 시도를 시작한다.
+export const beginLoginSession = async (): Promise<{ previous: AuthSession | null; snapshot: AuthSession }> => {
+  const record = await transact();
+  const mirror = getAuthSession();
+  const previous = record && equal(record, mirror) && record.token && record.userId &&
+    !record.loggingOut && !mirror.loggingOut && !record.uncertain && !record.transitioning && !record.failureId ? record : null;
+  // 사본이 오래되었거나 저장에 실패한 경우 이전 자격을 복원 후보로 사용하지 않는다.
+  const snapshot = previous
+    ? { ...previous, uncertain: true, transitioning: true }
+    : { ...newAuthSession(null), generation: Math.max(record?.generation ?? 0, mirror.generation ?? 0) + 1 };
+  await commitAuthSession(snapshot, record ?? mirror);
+  return { previous, snapshot };
+};
+
 export const verifyNotificationSession = async (expected: AuthSession, userId: string): Promise<AuthSession> => {
   if (!expected.token || expected.loggingOut || expected.uncertain || expected.transitioning ||
       (expected.userId && expected.userId !== userId)) throw new AuthSessionChangedError();

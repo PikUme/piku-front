@@ -6,6 +6,12 @@ vi.mock('@/lib/auth/sessionLedger', async () => {
     hasSharedSessionLedger: () => true,
     assertSessionCurrent: async () => {},
     markLedgerLoggingOut: async () => {},
+    beginLoginSession: async () => {
+      const previous = sessions.getAuthSession();
+      const snapshot = previous.token ? { ...previous, uncertain: true, transitioning: true } : previous;
+      if (previous.token) sessions.writeAuthSession(snapshot);
+      return { previous: previous.token ? previous : null, snapshot };
+    },
     commitAuthSession: async (next: import('@/lib/auth/sessionCoordinator').AuthSession) => sessions.writeAuthSession(next),
     verifyNotificationSession: async (expected: import('@/lib/auth/sessionCoordinator').AuthSession) => expected,
     assertNotificationSession: async (expected: import('@/lib/auth/sessionCoordinator').AuthSession, userId: string) => {

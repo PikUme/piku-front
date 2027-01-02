@@ -6,6 +6,12 @@ vi.mock('@/lib/auth/sessionLedger', async () => {
     hasSharedSessionLedger: () => true,
     assertSessionCurrent: async () => {},
     markLedgerLoggingOut: async () => {},
+    beginLoginSession: async () => {
+      const previous = sessions.getAuthSession();
+      const snapshot = previous.token ? { ...previous, uncertain: true, transitioning: true } : previous;
+      if (previous.token) sessions.writeAuthSession(snapshot);
+      return { previous: previous.token ? previous : null, snapshot };
+    },
     commitAuthSession: async (next: import('@/lib/auth/sessionCoordinator').AuthSession) => sessions.writeAuthSession(next),
     verifyNotificationSession: async (expected: import('@/lib/auth/sessionCoordinator').AuthSession) => expected,
     assertNotificationSession: async (expected: import('@/lib/auth/sessionCoordinator').AuthSession, userId: string) => {
@@ -138,6 +144,36 @@ describe('SSEInitializer', async () => {
       token: 'access-token',
       serverUrl: 'http://localhost:8080/api',
     }));
+  });
+
+  it('만료된 포트는 직접 연결로 전환하지 않고 새 워커 포트에 연결한다', async () => {
+    vi.stubGlobal('SharedWorker', MockSharedWorker);
+    render(<SSEInitializer />);
+    await act(async () => {});
+    await act(async () => {
+      sharedWorkerPorts[0].receive({ type: 'READY' });
+      sharedWorkerPorts[0].receive({ type: 'PORT_EXPIRED' });
+    });
+    expect(sharedWorkerPorts).toHaveLength(2);
+    expect(eventSources).toHaveLength(0);
+    expect(sharedWorkerPorts[0].close).toHaveBeenCalled();
+  });
+
+  it('원장 확인이 지연되거나 실패해도 직접 SSE 오류 연결은 즉시 닫는다', async () => {
+    vi.stubGlobal('SharedWorker', undefined);
+    render(<SSEInitializer />);
+    await act(async () => {});
+    const ledger = await import('@/lib/auth/sessionLedger');
+    let reject!: (error: Error) => void;
+    const guard = vi.spyOn(ledger, 'assertNotificationSession')
+      .mockReturnValueOnce(new Promise((_, no) => { reject = no; }));
+    const source = eventSources[0];
+    let handling: unknown;
+    act(() => { handling = source.onerror?.({ status: 503 }); });
+    expect(source.close).toHaveBeenCalledTimes(1);
+    await act(async () => { reject(new Error('offline')); await handling; });
+    expect(eventSources).toHaveLength(1);
+    guard.mockRestore();
   });
 
   it('SharedWorker가 전달한 unread count 메시지를 notificationStore에 반영한다', async () => {

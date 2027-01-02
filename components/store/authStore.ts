@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import { AuthStatus, User } from '@/types/auth';
 import { AUTH_TOKEN_KEY } from '@/lib/constants';
-import { getAuthSession, sameSession, type AuthSession } from '@/lib/auth/sessionCoordinator';
+import { getAuthSession, isLoginAttemptPending, sameSession, withAuthCookieLock, type AuthSession } from '@/lib/auth/sessionCoordinator';
 import useNotificationStore from './notificationStore';
 
 interface AuthState {
@@ -71,6 +71,16 @@ const useAuthStore = create<AuthState>()(
             void import('@/lib/api/auth').then(({ resumeInterruptedLogout }) => resumeInterruptedLogout(session)).catch(() => {});
             return;
           }
+          if (session.uncertain || session.transitioning || session.failureId) {
+            // 진행 중인 갱신은 잠금이 풀린 뒤 확인하고, 결과가 불명인 세션은 재전송하지 않는다.
+            await withAuthCookieLock(async () => {}).catch(() => {});
+            const latest = getAuthSession();
+            if (!latest.uncertain && !latest.transitioning && !latest.failureId) return get().checkAuth();
+            skipAuthPersistence = true;
+            try { set({ authStatus: 'anonymous', isLoggedIn: false, user: null }); }
+            finally { skipAuthPersistence = false; }
+            return;
+          }
           const user = get().user;
           if (token && user && (!session.userId || session.userId === user.id)) {
             if (get().authStatus === 'authenticated' && get().isLoggedIn &&
@@ -97,7 +107,15 @@ const useAuthStore = create<AuthState>()(
                   const { refreshAccessToken } = await import('@/lib/auth/tokenManager');
                   await refreshAccessToken(session);
                   return get().checkAuth();
-                } catch { /* 갱신 경로가 인증 거절 또는 결과 불명을 처리한다. */ }
+                } catch {
+                  // 갱신 결과가 불명인 경우 로그인 화면으로 이동할 수 있게 한다.
+                  const current = getAuthSession();
+                  if (current.uncertain || current.transitioning || current.failureId) return get().checkAuth();
+                  if (current.token) {
+                    if (retryTimer) clearTimeout(retryTimer);
+                    retryTimer = setTimeout(() => { void get().checkAuth(); }, 5000);
+                  }
+                }
               } else {
                 if (retryTimer) clearTimeout(retryTimer);
                 retryTimer = setTimeout(() => { void get().checkAuth(); }, 5000);
@@ -144,14 +162,17 @@ const useAuthStore = create<AuthState>()(
               const failure = error as { code?: string; response?: { status?: number }; config?: { authSession?: { id: string; revision: number } } };
               const status = failure?.response?.status;
               const stamp = failure?.config?.authSession;
-              if ((status === 401 || status === 403) && stamp &&
+              if (!current.uncertain && !current.transitioning && !current.failureId &&
+                  (status === 401 || status === 403) && stamp &&
                   stamp.id === current.id && stamp.revision === current.revision && !current.loggingOut) {
                 const { handleAuthFailure } = await import('@/lib/auth/tokenManager');
                 await handleAuthFailure(current);
               }
               const after = getAuthSession();
-              if (!after.token || after.loggingOut) {
-                set({ authStatus: 'anonymous', isLoggedIn: false, user: null });
+              if (!after.token || after.loggingOut || after.uncertain || after.transitioning || after.failureId) {
+                skipAuthPersistence = true;
+                try { set({ authStatus: 'anonymous', isLoggedIn: false, user: null }); }
+                finally { skipAuthPersistence = false; }
               } else if (!sameSession(session, after) || session.revision !== after.revision) {
                 checkLatest = true;
               } else if (failure?.code !== 'ERR_CANCELED' && (!status || status === 429 || status >= 500)) {
@@ -214,7 +235,10 @@ if (typeof window !== 'undefined') {
   const recoverFromSharedSession = () => {
     const session = getAuthSession();
     const currentUser = useAuthStore.getState().user;
-    if (session.token && !session.loggingOut && session.userId && currentUser?.id === session.userId) return;
+    if (session.token && !session.loggingOut && session.userId && currentUser?.id === session.userId) {
+      if (session.failureId || session.transitioning) void useAuthStore.getState().checkAuth();
+      return;
+    }
     skipAuthPersistence = true;
     try {
       useAuthStore.setState({ authStatus: session.token && !session.loggingOut ? 'checking' : 'anonymous',
@@ -224,6 +248,13 @@ if (typeof window !== 'undefined') {
       skipAuthPersistence = false;
     }
   };
+
+  window.addEventListener('piku-auth-session', () => {
+    const current = getAuthSession();
+    // 로그인 시도는 완료 후, 갱신 결과 불명은 잠금 해제 후 화면 상태에 반영한다.
+    if (current.token && !isLoginAttemptPending() && (current.failureId || current.transitioning))
+      void useAuthStore.getState().checkAuth();
+  });
 
   window.addEventListener('storage', event => {
     if (event.key?.startsWith('piku-auth-logout-v1:')) {

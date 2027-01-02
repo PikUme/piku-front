@@ -6,6 +6,12 @@ vi.mock('@/lib/auth/sessionLedger', async () => {
     hasSharedSessionLedger: () => true,
     assertSessionCurrent: async () => {},
     markLedgerLoggingOut: async () => {},
+    beginLoginSession: async () => {
+      const previous = sessions.getAuthSession();
+      const snapshot = previous.token ? { ...previous, uncertain: true, transitioning: true } : previous;
+      if (previous.token) sessions.writeAuthSession(snapshot);
+      return { previous: previous.token ? previous : null, snapshot };
+    },
     commitAuthSession: async (next: import('@/lib/auth/sessionCoordinator').AuthSession) => sessions.writeAuthSession(next),
     verifyNotificationSession: async (expected: import('@/lib/auth/sessionCoordinator').AuthSession) => expected,
     assertNotificationSession: async (expected: import('@/lib/auth/sessionCoordinator').AuthSession, userId: string) => {
@@ -746,6 +752,26 @@ it.each(['read', 'all', 'delete'] as const)('%s 클릭 직후 계정이 바뀌�
   expect(mockDecrementUnreadCount).not.toHaveBeenCalled();
   expect(mockSetUnreadCount).not.toHaveBeenCalled();
   localStorage.clear();
+});
+
+it('같은 세션의 변경 신호만 한 번 재조회하고 다른 로그인 신호는 무시한다', async () => {
+  const { NOTIFICATION_CHANGE_KEY } = await import('@/lib/notifications/sessionChanges');
+  const session = newAuthSession('access-a', 'a');
+  writeAuthSession(session);
+  mockGetNotifications.mockResolvedValue(makePage([makeNotification({ message: 'notification' })]));
+  const { queryClient, unmount } = renderClient();
+  const invalidate = vi.spyOn(queryClient, 'invalidateQueries');
+  try {
+    await screen.findByText('notification', { exact: false });
+    act(() => window.dispatchEvent(new StorageEvent('storage', { key: NOTIFICATION_CHANGE_KEY,
+      newValue: JSON.stringify({ sessionId: 'other', nonce: '1' }) })));
+    expect(invalidate).not.toHaveBeenCalled();
+    act(() => window.dispatchEvent(new StorageEvent('storage', { key: NOTIFICATION_CHANGE_KEY,
+      newValue: JSON.stringify({ sessionId: session.id, nonce: '2' }) })));
+    await waitFor(() => expect(invalidate).toHaveBeenCalledTimes(1));
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['notifications', 'a', session.id] });
+    expect(localStorage.getItem(NOTIFICATION_CHANGE_KEY)).toBeNull();
+  } finally { unmount(); queryClient.clear(); }
 });
 
 it.each(

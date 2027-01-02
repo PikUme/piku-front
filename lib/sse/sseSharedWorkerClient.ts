@@ -9,6 +9,7 @@ interface SseSharedWorkerConnectionOptions {
   session?: AuthSession;
   serverUrl: string;
   onFailure?: () => void;
+  onExpired?: () => void;
   onMessage: (message: SseWorkerToTabMessage) => void;
 }
 
@@ -66,6 +67,7 @@ export const createSseSharedWorkerConnection = ({
   serverUrl,
   onMessage,
   onFailure,
+  onExpired,
 }: SseSharedWorkerConnectionOptions): SseSharedWorkerConnection | null => {
   if (
     typeof window === 'undefined' ||
@@ -115,7 +117,7 @@ export const createSseSharedWorkerConnection = ({
     port.onmessageerror = fail;
     port.onmessage = (event: MessageEvent<SseWorkerToTabMessage>) => {
       if (disposed) return;
-      if (event.data.type === 'PORT_EXPIRED') { fail(); return; }
+      if (event.data.type === 'PORT_EXPIRED') { dispose(); onExpired?.(); return; }
       if (event.data.type === 'READY') {
         ready = true; clearTimeout(timer);
         heartbeat = setInterval(() => port.postMessage({ type: 'PING', clientId }), 30000);

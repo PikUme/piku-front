@@ -6,6 +6,12 @@ vi.mock('@/lib/auth/sessionLedger', async () => {
     hasSharedSessionLedger: () => true,
     assertSessionCurrent: async () => {},
     markLedgerLoggingOut: async () => {},
+    beginLoginSession: async () => {
+      const previous = sessions.getAuthSession();
+      const snapshot = previous.token ? { ...previous, uncertain: true, transitioning: true } : previous;
+      if (previous.token) sessions.writeAuthSession(snapshot);
+      return { previous: previous.token ? previous : null, snapshot };
+    },
     commitAuthSession: async (next: import('@/lib/auth/sessionCoordinator').AuthSession) => sessions.writeAuthSession(next),
     verifyNotificationSession: async (expected: import('@/lib/auth/sessionCoordinator').AuthSession) => expected,
     assertNotificationSession: async (expected: import('@/lib/auth/sessionCoordinator').AuthSession, userId: string) => {
@@ -73,9 +79,11 @@ it('SSE와 일반 API의 동시 401은 한 번 갱신하고 새 토큰으로 연
     await new Promise<void>(resolve => { finishRefresh = resolve; });
     return { headers: { authorization: 'Bearer new-access' } };
   });
+  let rejectFirst!: () => void;
   const adapter = vi.fn(async (config: InternalAxiosRequestConfig) => {
     const response = { config, status: 200, statusText: 'OK', headers: {}, data: {} };
     if (adapter.mock.calls.length === 1) {
+      await new Promise<void>(resolve => { rejectFirst = resolve; });
       throw new AxiosError('Unauthorized', undefined, config, undefined, { ...response, status: 401 });
     }
     return response;
@@ -85,10 +93,11 @@ it('SSE와 일반 API의 동시 401은 한 번 갱신하고 새 토큰으로 연
   await act(async () => {});
   expect(sources).toHaveLength(1);
   expect(sources[0].headers.Authorization).toBe('Bearer old-access');
-  await act(async () => sources[0].onerror?.({ status: 401 }));
   const request = api.get('/relation', { adapter });
   await waitFor(() => expect(adapter).toHaveBeenCalledTimes(1));
+  await act(async () => sources[0].onerror?.({ status: 401 }));
   await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+  rejectFirst();
   await act(async () => {
     finishRefresh();
     await request;

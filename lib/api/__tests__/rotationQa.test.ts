@@ -6,6 +6,12 @@ vi.mock('@/lib/auth/sessionLedger', async () => {
     hasSharedSessionLedger: () => true,
     assertSessionCurrent: async () => {},
     markLedgerLoggingOut: async () => {},
+    beginLoginSession: async () => {
+      const previous = sessions.getAuthSession();
+      const snapshot = previous.token ? { ...previous, uncertain: true, transitioning: true } : previous;
+      if (previous.token) sessions.writeAuthSession(snapshot);
+      return { previous: previous.token ? previous : null, snapshot };
+    },
     commitAuthSession: async (next: import('@/lib/auth/sessionCoordinator').AuthSession) => sessions.writeAuthSession(next),
     verifyNotificationSession: async (expected: import('@/lib/auth/sessionCoordinator').AuthSession) => expected,
     assertNotificationSession: async (expected: import('@/lib/auth/sessionCoordinator').AuthSession, userId: string) => {
@@ -221,7 +227,7 @@ it('이미 전송한 일기 등록의 201과 로그아웃 응답은 로그아웃
     .resolves.toMatchObject({ status: 200 });
 });
 
-it('지연 401은 이후 같은 토큰 갱신과 별도 503 뒤에도 최신 세대를 재사용한다', async () => {
+it('지연 401은 별도 갱신 결과가 불명인 경우 재전송하지 않는다', async () => {
   const { refreshAccessToken } = await import('@/lib/auth/tokenManager');
   const refresh = vi.spyOn(axios, 'post')
     .mockResolvedValueOnce({ headers: { authorization: 'Bearer access-old' } })
@@ -239,8 +245,8 @@ it('지연 401은 이후 같은 토큰 갱신과 별도 503 뒤에도 최신 세
   await expect(refreshAccessToken()).resolves.toBe('access-old');
   await expect(refreshAccessToken()).rejects.toMatchObject({ response: { status: 503 } });
   finish();
-  await expect(request).resolves.toMatchObject({ status: 200 });
-  expect(adapter).toHaveBeenCalledTimes(2);
+  await expect(request).rejects.toMatchObject({ code: 'ERR_CANCELED' });
+  expect(adapter).toHaveBeenCalledTimes(1);
   expect(refresh).toHaveBeenCalledTimes(2);
 });
 

@@ -138,6 +138,7 @@ it('원장이 바뀌면 지연된 연결과 이벤트를 사용하지 않는다'
   port.postMessage.mockClear();
   guard.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
   sources[0].onmessage?.({ data: '13' });
+  await Promise.resolve();
   valid = false;
   release(false);
   await Promise.resolve();
@@ -167,4 +168,27 @@ it('탭이 사라져 포트 갱신이 없으면 연결을 닫고 ping은 만료�
     expect(port.postMessage).toHaveBeenCalledWith({ type: 'PORT_EXPIRED' });
     expect(source.close).toHaveBeenCalled();
   } finally { vi.useRealTimers(); }
+});
+
+it('동일 자격의 새 객체가 연결 중 들어와도 지연된 첫 배지와 후속 증가를 순서대로 전달한다', async () => {
+  let release!: (valid: boolean) => void;
+  const guard = vi.fn(async () => true);
+  const source = new Source();
+  const controller = createSseSharedWorkerController({ isSessionCurrent: guard, createEventSource: () => source });
+  const first = new Port(), second = new Port();
+  controller.connectPort(first);
+  first.send({ type: 'CONNECT', clientId: 'first', session: { ...a }, token: a.token!, serverUrl: '/api' });
+  await Promise.resolve();
+  guard.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+  source.onmessage?.({ data: '7' });
+  await Promise.resolve();
+  controller.connectPort(second);
+  second.send({ type: 'CONNECT', clientId: 'second', session: { ...a }, token: a.token!, serverUrl: '/api' });
+  second.send({ type: 'VISIBILITY_VISIBLE', clientId: 'second', session: { ...a }, token: a.token });
+  source.onmessage?.({ data: 'new' });
+  release(true);
+  await vi.waitFor(() => expect(second.postMessage).toHaveBeenCalledWith({ type: 'SET_UNREAD_COUNT', count: 8 }));
+  expect(first.postMessage.mock.calls.filter(([m]) => m.type === 'SET_UNREAD_COUNT').map(([m]) => m.type === 'SET_UNREAD_COUNT' ? m.count : -1)).toEqual([7, 8]);
+  first.send({ type: 'DISCONNECT', clientId: 'first' });
+  second.send({ type: 'DISCONNECT', clientId: 'second' });
 });

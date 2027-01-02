@@ -38,7 +38,7 @@ const SSEInitializer = () => {
   }
 
   const { isLoggedIn, user } = useAuthStore();
-  const { credentialVerified } = useVerifiedNotificationSession(user?.id, isLoggedIn);
+  const { identityVerified, credentialVerified } = useVerifiedNotificationSession(user?.id, isLoggedIn);
   const { setUnreadCount, incrementUnreadCount } = useNotificationStore();
   const eventSourceRef = useRef<EventSourcePolyfill | null>(null);
   const reconnectTimeoutRef = useRef<NodeJS.Timeout | null>(null);
@@ -46,6 +46,10 @@ const SSEInitializer = () => {
   const transportErrorCountRef = useRef(0);
   const [epoch, setEpoch] = useState(0);
   const [forceDirect, setForceDirect] = useState(false);
+
+  useEffect(() => {
+    if (!identityVerified) setUnreadCount(0);
+  }, [identityVerified, setUnreadCount]);
 
   useEffect(() => {
     const stamp = () => {
@@ -161,6 +165,7 @@ const SSEInitializer = () => {
       serverUrl: getServerURL(),
       onMessage: handleWorkerMessage,
       onFailure: () => { if (isMounted) setForceDirect(true); },
+      onExpired: () => { if (isMounted) setEpoch(n => n + 1); },
     });
 
     if (sharedWorkerConnection) {
@@ -241,15 +246,11 @@ const SSEInitializer = () => {
       };
 
       eventSourceRef.current.onerror = async (event: unknown) => {
+        if (eventSourceRef.current !== source) return;
+        source.close();
+        eventSourceRef.current = null;
         try { await assertNotificationSession(getAuthSession(), user!.id); } catch { return; }
-        if (eventSourceRef.current !== source || !owns()) return;
-        // 기존 연결 정리
-        if (eventSourceRef.current) {
-          eventSourceRef.current.close();
-          eventSourceRef.current = null;
-        }
-
-        if (!isMounted) return;
+        if (!owns() || !isMounted) return;
 
         const status = getSseErrorStatus(event);
         if (status === undefined) {

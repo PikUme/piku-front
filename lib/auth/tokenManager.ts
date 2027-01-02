@@ -77,13 +77,10 @@ export const refreshAccessTokenWhileLocked = async (expected: AuthSession, forLo
       if (!current.loggingOut) await clearCurrentSession(current);
       throw new AuthSessionChangedError();
     }
+    if (current.uncertain || current.transitioning || current.failureId)
+      throw new Error('이전 인증 갱신 결과를 확인할 수 없습니다. 다시 로그인해 주세요.');
     // 다른 탭에서 같은 세션을 이미 갱신했다면 쿠키를 다시 소비하지 않는다.
     if (current.revision !== expected.revision || current.token !== expected.token) return current.token;
-    if (current.failureId && current.failureId !== expected.failureId) throw new Error('인증 갱신 결과를 확인할 수 없습니다.');
-    if (current.uncertain) {
-      await clearCurrentSession(current);
-      throw new Error('이전 인증 갱신 결과를 확인할 수 없습니다. 다시 로그인해 주세요.');
-    }
     // 응답을 받기 전에 탭이 종료되어도 같은 쿠키를 자동 재전송하지 않는다.
     const refreshSnapshot = { ...current, uncertain: true };
     await commitAuthSession(refreshSnapshot, current);

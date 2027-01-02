@@ -1,8 +1,8 @@
-import { commitAuthSession, markLedgerLoggingOut } from '@/lib/auth/sessionLedger';
+import { beginLoginSession, commitAuthSession, markLedgerLoggingOut } from '@/lib/auth/sessionLedger';
 import { verifyBearerUser } from '@/lib/auth/verifyBearer';
 import api from '@/lib/api/api';
 import {
-  AuthSessionChangedError, clearSessionLogoutMark, getAuthSession, getDeviceId, getLogoutOwner, markSessionLoggingOut, newAuthSession,
+  AuthSessionChangedError, beginLocalLoginAttempt, clearSessionLogoutMark, getAuthSession, getDeviceId, getLogoutOwner, markSessionLoggingOut, newAuthSession,
   sameSession, withAuthCookieLock, writeAuthSession,
 } from '@/lib/auth/sessionCoordinator';
 import { hasMismatchedTokenOwner, isRefreshRejected, refreshAccessTokenWhileLocked } from '@/lib/auth/tokenManager';
@@ -98,59 +98,47 @@ interface LoginData {
   password: string;
 }
 
-export const login = (data: LoginData) => withAuthCookieLock(async () => {
-  let deviceId = getDeviceId();
-  if (!deviceId) {
-    deviceId = generateUUID();
-    localStorage.setItem('deviceId', deviceId);
-  }
-  const previous = getAuthSession();
-  const loginSnapshot = previous.token ? { ...previous, uncertain: true, transitioning: true } : previous;
-  if (previous.token) await commitAuthSession(loginSnapshot, previous);
-  let response;
-  try {
-    response = await api.post('/auth/login', data, {
-      headers: { 'Device-Id': deviceId },
-      skipAuthRefresh: true,
-    });
-  } catch (error) {
-    const status = (error as { response?: { status?: number } }).response?.status;
-    if (previous.token && status && status < 500) {
-      try {
-        if (getAuthSession().id === previous.id) {
-          await verifyBearerUser(previous.token!, previous.userId);
-          if (getAuthSession().id === previous.id) await commitAuthSession({ ...previous, uncertain: undefined, transitioning: undefined }, loginSnapshot, true);
-        }
-      } catch { /* 유효성을 확인하지 못하면 알림을 계속 중단한다. */ }
+export const login = (data: LoginData) => {
+  const finishAttempt = beginLocalLoginAttempt();
+  return withAuthCookieLock(async () => {
+    let deviceId = getDeviceId();
+    if (!deviceId) {
+      deviceId = generateUUID();
+      localStorage.setItem('deviceId', deviceId);
     }
-    throw error;
-  }
-  const header = response.headers['authorization'];
-  const token = typeof header === 'string' && header.startsWith('Bearer ') ? header.slice(7).trim() : '';
-  if (!token || !response.data?.user) throw new Error('인증 정보가 올바르지 않습니다.');
-  const userId = response.data.user.id;
-  if (typeof userId !== 'string' || !userId.trim()) throw new Error('인증 정보가 올바르지 않습니다.');
-  await verifyBearerUser(token, userId);
-  if (getAuthSession().id !== previous.id) throw new Error('인증 세션이 변경되었습니다.');
-  const next = newAuthSession(token, userId);
-  try {
+    const { previous, snapshot: loginSnapshot } = await beginLoginSession();
+    let response;
+    try {
+      response = await api.post('/auth/login', data, {
+        headers: { 'Device-Id': deviceId },
+        skipAuthRefresh: true,
+      });
+    } catch (error) {
+      const status = (error as { response?: { status?: number } }).response?.status;
+      if (previous?.token && status && status < 500) {
+        try {
+          if (getAuthSession().id === previous.id) {
+            await verifyBearerUser(previous.token!, previous.userId);
+            if (getAuthSession().id === previous.id) await commitAuthSession({ ...previous, uncertain: undefined, transitioning: undefined }, loginSnapshot, true);
+          }
+        } catch { /* 유효성을 확인하지 못하면 알림을 계속 중단한다. */ }
+      }
+      throw error;
+    }
+    const header = response.headers['authorization'];
+    const token = typeof header === 'string' && header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+    if (!token || !response.data?.user) throw new Error('인증 정보가 올바르지 않습니다.');
+    const userId = response.data.user.id;
+    if (typeof userId !== 'string' || !userId.trim()) throw new Error('인증 정보가 올바르지 않습니다.');
+    await verifyBearerUser(token, userId);
+    if (getAuthSession().id !== loginSnapshot.id) throw new AuthSessionChangedError();
+    const next = { ...newAuthSession(token, userId), generation: (loginSnapshot.generation ?? 0) + 1 };
     await commitAuthSession(next, loginSnapshot, true);
-  } catch (error) {
-    // 비교가 실패한 경우 다른 로그인을 정리하지 않는다.
-    if (getAuthSession().id === loginSnapshot.id && !(error instanceof AuthSessionChangedError)) {
-      try {
-        localStorage.removeItem('piku-auth-session-v1');
-        localStorage.removeItem('am');
-        localStorage.removeItem('auth-storage');
-        useAuthStore.getState().logout();
-      } catch { /* 저장소 오류 */ }
-    }
-    throw error;
-  }
-  try { useAuthStore.getState().login(response.data.user); }
-  catch { localStorage.removeItem('auth-storage'); }
-  return response;
-});
+    try { useAuthStore.getState().login(response.data.user); }
+    catch { localStorage.removeItem('auth-storage'); }
+    return response;
+  }).finally(finishAttempt);
+};
 
 export const getCurrentUser = async (options?: { fresh?: boolean; signal?: AbortSignal }): Promise<User> => {
   const response = options?.fresh || options?.signal

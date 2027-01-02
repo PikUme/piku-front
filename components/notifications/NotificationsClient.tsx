@@ -24,7 +24,8 @@ import { Trash2, Loader2, Check } from 'lucide-react';
 import useNotificationStore from '../store/notificationStore';
 import useAuthStore from '../store/authStore';
 import AnonymousProfileIcon from '@/components/common/AnonymousProfileIcon';
-import { getAuthSession, sameSession, type AuthSession } from '@/lib/auth/sessionCoordinator';
+import { getAuthSession, isLoginAttemptPending, sameSession, type AuthSession } from '@/lib/auth/sessionCoordinator';
+import { publishNotificationChange, NOTIFICATION_CHANGE_KEY, isNotificationChange } from '@/lib/notifications/sessionChanges';
 import { publishUnreadCountToSseWorker } from '@/lib/sse/sseSharedWorkerClient';
 
 const RESOURCE_NOT_FOUND =
@@ -45,14 +46,14 @@ const isAnonymousDiaryNotification = (notification: Notification) =>
 
 const NotificationsClient = () => {
   const { user, authStatus } = useAuthStore();
-  const { identityVerified } = useVerifiedNotificationSession(user?.id, authStatus === 'authenticated');
+  const { identityVerified, credentialVerified } = useVerifiedNotificationSession(user?.id, authStatus === 'authenticated');
   const session = getAuthSession();
   if (!identityVerified || authStatus !== 'authenticated' || !user || !session.token ||
       session.loggingOut || session.transitioning || session.failureId || session.userId !== user.id) return null;
-  return <SessionNotifications key={session.id + ':' + user.id} />;
+  return <SessionNotifications key={session.id + ':' + user.id} credentialVerified={credentialVerified} />;
 };
 
-const SessionNotifications = () => {
+const SessionNotifications = ({ credentialVerified }: { credentialVerified: boolean }) => {
   const queryClient = useQueryClient();
   const router = useRouter();
   const { user, isLoggedIn } = useAuthStore();
@@ -69,6 +70,28 @@ const SessionNotifications = () => {
     };
   }, [sessionKey, user?.id, queryClient]);
   const { setUnreadCount, decrementUnreadCount } = useNotificationStore();
+  const lastVerifiedRevision = useRef(session.revision);
+  useEffect(() => {
+    if (!credentialVerified) return;
+    if (lastVerifiedRevision.current !== session.revision) {
+      lastVerifiedRevision.current = session.revision;
+      void queryClient.invalidateQueries({ queryKey: ['notifications', user?.id, sessionKey] });
+    }
+  }, [credentialVerified, session.revision, sessionKey, user?.id, queryClient]);
+  useEffect(() => {
+    const sync = (event: StorageEvent) => {
+      if (event.key !== NOTIFICATION_CHANGE_KEY || !isNotificationChange(event.newValue, sessionKey)) return;
+      const current = getAuthSession();
+      if (!user?.id || current.id !== sessionKey || current.userId !== user.id) return;
+      void assertNotificationSession(current, user.id).then(() => {
+        if (getAuthSession().id === sessionKey) {
+          void queryClient.invalidateQueries({ queryKey: ['notifications', user.id, sessionKey] });
+        }
+      }).catch(() => {});
+    };
+    window.addEventListener('storage', sync);
+    return () => window.removeEventListener('storage', sync);
+  }, [sessionKey, user?.id, queryClient]);
   const observerRef = useRef<IntersectionObserver | null>(null);
   const loadMoreRef = useRef<HTMLDivElement | null>(null);
   const [selectedDiary, setSelectedDiary] = useState<DiaryDetail | null>(null);
@@ -91,7 +114,7 @@ const SessionNotifications = () => {
     isLoading,
   } = useInfiniteQuery({
     queryKey: ['notifications', user?.id, sessionKey],
-    enabled: Boolean(sessionKey),
+    enabled: Boolean(sessionKey && credentialVerified),
     queryFn: ({ pageParam = 0, signal }) => {
       const current = getAuthSession();
       if (!sessionKey || current.id !== sessionKey || current.userId !== user?.id ||
@@ -112,7 +135,7 @@ const SessionNotifications = () => {
 
   const isCurrentSession = (session: AuthSession) => {
     const current = getAuthSession();
-    return Boolean(sessionKey && session.id === sessionKey && current.id === sessionKey &&
+    return Boolean(!isLoginAttemptPending() && sessionKey && session.id === sessionKey && current.id === sessionKey &&
       !current.loggingOut && !current.transitioning && !current.failureId &&
       current.userId === user?.id && sameSession(session, current));
   };
@@ -138,6 +161,7 @@ const SessionNotifications = () => {
       if (!await verifyCurrent(session)) return;
       queryClient.invalidateQueries({ queryKey: ['notifications', user?.id, sessionKey] });
       updateUnreadAfterChange(session);
+      publishNotificationChange(session.id);
     },
   });
 
@@ -152,6 +176,7 @@ const SessionNotifications = () => {
       queryClient.invalidateQueries({ queryKey: ['notifications', user?.id, sessionKey] });
       setUnreadCount(0);
       publishUnreadCountToSseWorker(0, session.id);
+      publishNotificationChange(session.id);
     },
   });
 
@@ -164,6 +189,7 @@ const SessionNotifications = () => {
       if (!await verifyCurrent(session)) return;
       queryClient.invalidateQueries({ queryKey: ['notifications', user?.id, sessionKey] });
       if (unread) updateUnreadAfterChange(session);
+      publishNotificationChange(session.id);
     },
   });
 

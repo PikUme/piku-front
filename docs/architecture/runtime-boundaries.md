@@ -13,7 +13,9 @@
 - 이미지 로딩 상태와 브라우저 이벤트 처리
 
 ## 초기화 위치
-- 인증 쿠키 변경은 브라우저의 공통 잠금으로 탭 사이에서 직렬화한다. 세션 세대는 저장소로 공유하고 SSE와 일반 요청이 같은 갱신 경로를 사용한다.
+- 인증 쿠키 변경은 브라우저의 공통 잠금으로 탭 사이에서 직렬화한다. `lib/auth/sessionLedger.ts`의 IndexedDB 원장으로 세션 세대와 브라우저 사본을 대조한다. 원장을 열 수 없으면 해당 탭에서 확인한 세션만 사용한다.
+- 로그인·갱신 후보는 `/auth/me`로 별도 확인한다. 결과가 불명인 갱신은 자동 재전송하지 않으며 명시적 로그인으로 복구한다. 알림 초기화와 화면은 복귀 시 원장을 확인한 뒤 데이터를 표시한다.
+- PWA Service Worker는 인증과 알림 조회의 이전 캐시를 활성화 시 정리하고 해당 요청을 NetworkOnly로 처리한다. 일반 일기 조회의 캐시 정책과 다른 origin의 캐시는 유지한다.
 - 인증 토큰 접근과 현재 사용자 복구는 `lib/auth/tokenManager.ts`, `lib/api/auth.ts`, `components/store/authStore.ts` 경계 안에서 처리한다.
 - 로그인 필요 화면의 진입 제어는 `components/auth/RequireAuth.tsx`에서 공통 처리한다.
 - SSE 초기화는 `components/common/SSEInitializer.tsx`에서 시작하고, SharedWorker 지원 환경의 실제 SSE 서버 연결은 `lib/sse` 경계가 소유한다.

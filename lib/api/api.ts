@@ -3,7 +3,7 @@ import { hasProblemType } from '@/lib/utils/apiError';
 // api.ts
 import axios, { AxiosError, AxiosHeaders, type AxiosRequestConfig, InternalAxiosRequestConfig } from 'axios';
 import { getServerURL } from '@/lib/utils/url';
-import { getAuthSession, sameSession, type AuthSession } from '@/lib/auth/sessionCoordinator';
+import { getAuthSession, sameSession, withAuthCookieLock, type AuthSession } from '@/lib/auth/sessionCoordinator';
 import { invalidateStaleDiaryIdentity } from '@/lib/auth/diaryAccountIdentity';
 import { safeAxiosError } from '@/lib/auth/safeAxiosError';
 import {
@@ -193,7 +193,26 @@ api.interceptors.request.use(async config => {
     return config;
   }
 
-  const session = getAuthSession();
+  let session = getAuthSession();
+  // 로그아웃 대기 중에도 공개 조회는 익명으로 보낸다.
+  const publicAuth = typeof config.url === 'string' &&
+    ['/auth/email-domains', '/auth/send-verification/sign-up', '/auth/send-verification/password-reset',
+      '/auth/verify-code', '/auth/password-reset'].includes(config.url);
+  const publicFeed = config.url === '/diary' && config.method?.toLowerCase() === 'get';
+  if ((session.loggingOut || session.uncertain) && (publicAuth || publicFeed)) {
+    delete config.authSession;
+    delete config.headers.Authorization;
+    config.skipAuthRefresh = true;
+    return config;
+  }
+  if (session.uncertain && config.url !== '/auth/logout') {
+    if (session.transitioning || session.failureId) throw new axios.CanceledError();
+    const before = session;
+    await withAuthCookieLock(async () => {});
+    session = getAuthSession();
+    if (!sameSession(before, session) || session.uncertain || session.transitioning || session.failureId)
+      throw new axios.CanceledError();
+  }
   if (session.token && config.authSession) {
     try { await assertSessionCurrent(session, config.url === '/auth/me' || config.url === '/auth/logout'); }
     catch { throw new axios.CanceledError(); }
@@ -204,17 +223,6 @@ api.interceptors.request.use(async config => {
   }
   if (config.expectedDeviceId && localStorage.getItem('deviceId') !== config.expectedDeviceId) throw new axios.CanceledError();
   if (session.loggingOut && !config.skipAuthRefresh) {
-    const publicAuth = typeof config.url === 'string' && (
-      ['/auth/email-domains', '/auth/send-verification/sign-up', '/auth/send-verification/password-reset',
-        '/auth/verify-code', '/auth/password-reset'].includes(config.url)
-    );
-    const publicFeed = config.url === '/diary' && config.method?.toLowerCase() === 'get';
-    if ((!config.authSession || sameSession(requestSession(config)!, session)) && (publicAuth || publicFeed)) {
-      delete config.authSession;
-      delete config.headers.Authorization;
-      config.skipAuthRefresh = true;
-      return config;
-    }
     throw new axios.CanceledError();
   }
   if (config.authSession && !sameSession(requestSession(config)!, session)) throw new axios.CanceledError();
@@ -267,7 +275,16 @@ const isStaleFreshRequest = (config?: InternalAxiosRequestConfig) => {
 
 api.interceptors.response.use(
   async response => {
-    const current = getAuthSession();
+    let current = getAuthSession();
+    // 정상 갱신 중 도착한 응답은 잠금 해제 후 같은 로그인인지 확인한다.
+    const sentSession = requestSession(response.config);
+    if (current.uncertain && !current.transitioning && !current.failureId && sentSession &&
+        sameSession(sentSession, current) && response.config.url !== '/auth/logout') {
+      await withAuthCookieLock(async () => {});
+      current = getAuthSession();
+    }
+    if ((current.uncertain || current.transitioning || current.failureId) && response.config.authSession &&
+        response.config.url !== '/auth/logout') throw new axios.CanceledError();
     const sentDiaryCreated = response.config.method?.toLowerCase() === 'post' &&
       response.config.url === '/diary' && response.config.expectedUserId && response.status === 201;
     // 로그아웃 전에 보낸 일반 요청은 화면의 인증 상태를 복원할 수 없다.
@@ -313,6 +330,15 @@ api.interceptors.response.use(
         (originalRequest?.authSession && !sameSession(requestSession(originalRequest)!, getAuthSession()))) {
       return Promise.reject(new axios.CanceledError());
     }
+
+    let active = getAuthSession();
+    if (originalRequest?.authSession && active.uncertain && !active.transitioning && !active.failureId &&
+        !originalRequest.skipAuthRefresh && sameSession(requestSession(originalRequest)!, active)) {
+      await withAuthCookieLock(async () => {});
+      active = getAuthSession();
+    }
+    if (originalRequest?.authSession && (active.uncertain || active.transitioning || active.failureId))
+      return Promise.reject(new axios.CanceledError());
 
     if (originalRequest?.expectedUserId && diarySessionEnded(originalRequest)) {
       return Promise.reject(new axios.CanceledError());
