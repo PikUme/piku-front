@@ -1,6 +1,6 @@
 import { hasProblemType } from '@/lib/utils/apiError';
 // api.ts
-import axios, { AxiosError, InternalAxiosRequestConfig } from 'axios';
+import axios, { AxiosError, AxiosHeaders, type AxiosRequestConfig, InternalAxiosRequestConfig } from 'axios';
 import { getServerURL } from '@/lib/utils/url';
 import { getAuthSession, sameSession, type AuthSession } from '@/lib/auth/sessionCoordinator';
 import { invalidateStaleDiaryIdentity } from '@/lib/auth/diaryAccountIdentity';
@@ -139,6 +139,40 @@ const api = axios.create({
   withCredentials: true,
 });
 
+// 비동기 인터셉터가 실행되기 전에 호출 시점의 세션을 고정한다.
+const captureRequestSession = (url: string | undefined, config: AxiosRequestConfig = {}): AxiosRequestConfig => {
+  if (typeof window === 'undefined' || config.authSession || url === '/auth/login' || url === '/auth/signup') return config;
+  const { token, ...authSession } = getAuthSession();
+  const headers = AxiosHeaders.concat(config.headers as Parameters<typeof AxiosHeaders.from>[0]);
+  if (token && !headers.has('Authorization')) headers.set('Authorization', `Bearer ${token}`);
+  return { ...config, headers, authSession };
+};
+
+for (const method of ['get', 'delete', 'head', 'options'] as const) {
+  const request = api[method].bind(api);
+  api[method] = ((url: string, config?: AxiosRequestConfig) =>
+    request(url, captureRequestSession(url, config))) as typeof api[typeof method];
+}
+for (const method of ['post', 'put', 'patch', 'postForm', 'putForm', 'patchForm'] as const) {
+  const request = api[method].bind(api);
+  api[method] = ((url: string, data?: unknown, config?: AxiosRequestConfig) =>
+    request(url, data, captureRequestSession(url, config))) as typeof api[typeof method];
+}
+const request = api.request.bind(api);
+api.request = ((config: AxiosRequestConfig | string, options?: AxiosRequestConfig) => {
+  if (typeof config === 'string') return request(captureRequestSession(config, { ...options, url: config }));
+  return request(captureRequestSession(config.url, config));
+}) as typeof api.request;
+
+const guardedApi = new Proxy(api, {
+  apply: (_target, _thisArg, args: [AxiosRequestConfig | string, AxiosRequestConfig?]) => {
+    const [config, options] = args;
+    return typeof config === 'string'
+      ? api(config, captureRequestSession(config, options))
+      : api(captureRequestSession(config.url, config));
+  },
+});
+
 /**
  * 요청 인터셉터 (Request Interceptor)
  * - 모든 API 요청이 보내지기 전에 실행됩니다.
@@ -168,7 +202,8 @@ api.interceptors.request.use(async config => {
         '/auth/verify-code', '/auth/password-reset'].includes(config.url)
     );
     const publicFeed = config.url === '/diary' && config.method?.toLowerCase() === 'get';
-    if (!config.authSession && (publicAuth || publicFeed)) {
+    if ((!config.authSession || sameSession(requestSession(config)!, session)) && (publicAuth || publicFeed)) {
+      delete config.authSession;
       delete config.headers.Authorization;
       config.skipAuthRefresh = true;
       return config;
@@ -292,4 +327,4 @@ api.interceptors.response.use(
   },
 );
 
-export default api;
+export default guardedApi;
