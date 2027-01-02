@@ -36,7 +36,7 @@ vi.mock('@/lib/auth/useVerifiedNotificationSession', async importOriginal => {
 });
 import { newAuthSession, writeAuthSession } from '@/lib/auth/sessionCoordinator';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor, act } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, act, within } from '@testing-library/react';
 import { describe, expect, it, beforeEach, vi } from 'vitest';
 import type { Page } from '@/types/api';
 import type { Notification } from '@/types/notification';
@@ -618,6 +618,41 @@ describe('NotificationsClient', () => {
     await waitFor(() => {
       expect(screen.queryByTestId('diary-detail-modal')).not.toBeInTheDocument();
     });
+  });
+
+  it.each(['same', 'different'] as const)('두 탭의 %s 항목 읽음 응답이 겹치면 서버 수로 재동기화한다', async kind => {
+    mockUnreadCountState.value = 7;
+    mockGetNotifications.mockResolvedValue(makePage([
+      makeNotification({ id: 1, message: 'first row' }),
+      makeNotification({ id: 2, message: 'second row' }),
+    ]));
+    let finishFirst!: () => void, finishSecond!: () => void;
+    mockMarkNotificationAsRead
+      .mockReturnValueOnce(new Promise(resolve => { finishFirst = () => resolve(undefined); }))
+      .mockReturnValueOnce(new Promise(resolve => { finishSecond = () => resolve(undefined); }));
+    const first = renderClient(), second = renderClient();
+    try {
+      const firstRow = await within(first.container).findByText('first row');
+      const secondRow = await within(second.container).findByText(kind === 'same' ? 'first row' : 'second row');
+      fireEvent.click(firstRow);
+      fireEvent.click(firstRow);
+      fireEvent.click(secondRow);
+      await waitFor(() => expect(mockMarkNotificationAsRead).toHaveBeenCalledTimes(2));
+      await act(async () => { finishFirst(); });
+      await waitFor(() => expect(mockUnreadCountState.value).toBe(6));
+      const serverCount = kind === 'same' ? 6 : 5;
+      mockRequestUnreadSnapshot.mockImplementationOnce(() => {
+        mockUnreadCountState.value = serverCount;
+        mockUnreadCountState.version++;
+      });
+      await act(async () => { finishSecond(); });
+      await waitFor(() => expect(mockRequestUnreadSnapshot).toHaveBeenCalledTimes(1));
+      expect(mockUnreadCountState.value).toBe(serverCount);
+      expect(mockDecrementUnreadCount).toHaveBeenCalledTimes(1);
+      expect(mockPublishUnreadCountToSseWorker).toHaveBeenCalledTimes(1);
+    } finally {
+      first.unmount(); second.unmount(); first.queryClient.clear(); second.queryClient.clear();
+    }
   });
 
   it('같은 로그인으로 탭에 복귀할 때 확인 중 상세를 숨기고 기존 히스토리와 함께 복원한다', async () => {

@@ -44,6 +44,22 @@ const applyRequestSession = (config: InternalAxiosRequestConfig, session: AuthSe
 
 const safeError = safeAxiosError;
 
+// 공개 화면에서 실제 사용하는 경로와 메서드만 익명 요청으로 전환할 수 있다.
+const isPublicRequest = (config: InternalAxiosRequestConfig) => {
+  if (config.notificationDetail || config.guardFreshAuth || config.expectedUserId !== undefined ||
+      config.expectedDeviceId !== undefined || typeof config.url !== 'string') return false;
+  const path = config.url.split('?')[0];
+  const method = config.method?.toLowerCase();
+  if (method === 'post') {
+    return ['/auth/signup/nickname-reservations', '/auth/send-verification/sign-up',
+      '/auth/send-verification/password-reset', '/auth/verify-code', '/auth/password-reset'].includes(path);
+  }
+  if (method !== 'get') return false;
+  return ['/auth/email', '/auth/email-domains', '/characters/fixed', '/search', '/diary', '/comments'].includes(path) ||
+    /^\/diary\/\d+$/.test(path) || /^\/comments\/\d+\/replies$/.test(path) ||
+    /^\/users\/[^/]+\/profile-preview$/.test(path);
+};
+
 export class DiaryAccountChangedError extends Error {
   constructor() {
     super('인증 계정이 변경되었습니다.');
@@ -144,8 +160,8 @@ const api = axios.create({
 });
 
 // 비동기 인터셉터가 실행되기 전에 호출 시점의 세션을 고정한다.
-const captureRequestSession = (url: string | undefined, config: AxiosRequestConfig = {}): AxiosRequestConfig => {
-  if (typeof window === 'undefined' || config.authSession || url === '/auth/login' || url === '/auth/signup') return config;
+const captureRequestSession = (config: AxiosRequestConfig = {}): AxiosRequestConfig => {
+  if (typeof window === 'undefined' || config.authSession) return config;
   const { token, ...authSession } = getAuthSession();
   const headers = AxiosHeaders.concat(config.headers as Parameters<typeof AxiosHeaders.from>[0]);
   if (token && !headers.has('Authorization')) headers.set('Authorization', `Bearer ${token}`);
@@ -155,25 +171,25 @@ const captureRequestSession = (url: string | undefined, config: AxiosRequestConf
 for (const method of ['get', 'delete', 'head', 'options'] as const) {
   const request = api[method].bind(api);
   api[method] = ((url: string, config?: AxiosRequestConfig) =>
-    request(url, captureRequestSession(url, config))) as typeof api[typeof method];
+    request(url, captureRequestSession(config))) as typeof api[typeof method];
 }
 for (const method of ['post', 'put', 'patch', 'postForm', 'putForm', 'patchForm'] as const) {
   const request = api[method].bind(api);
   api[method] = ((url: string, data?: unknown, config?: AxiosRequestConfig) =>
-    request(url, data, captureRequestSession(url, config))) as typeof api[typeof method];
+    request(url, data, captureRequestSession(config))) as typeof api[typeof method];
 }
 const request = api.request.bind(api);
 api.request = ((config: AxiosRequestConfig | string, options?: AxiosRequestConfig) => {
-  if (typeof config === 'string') return request(captureRequestSession(config, { ...options, url: config }));
-  return request(captureRequestSession(config.url, config));
+  if (typeof config === 'string') return request(captureRequestSession({ ...options, url: config }));
+  return request(captureRequestSession(config));
 }) as typeof api.request;
 
 const guardedApi = new Proxy(api, {
   apply: (_target, _thisArg, args: [AxiosRequestConfig | string, AxiosRequestConfig?]) => {
     const [config, options] = args;
     return typeof config === 'string'
-      ? api(config, captureRequestSession(config, options))
-      : api(captureRequestSession(config.url, config));
+      ? api(config, captureRequestSession(options))
+      : api(captureRequestSession(config));
   },
 });
 
@@ -190,18 +206,18 @@ api.interceptors.request.use(async config => {
   }
 
   // 로그인, 회원가입 요청의 경우 토큰을 헤더에 추가하지 않음
-  if (config.url === '/auth/login' || config.url === '/auth/signup') {
+  if (config.method?.toLowerCase() === 'post' &&
+      (config.url === '/auth/login' || config.url === '/auth/signup')) {
+    delete config.authSession;
+    delete config.headers.Authorization;
     return config;
   }
 
   if (config.authSession?.id === 'legacy')
     config.authSession.legacySourceFingerprint = await legacyFingerprint(requestSession(config)?.token ?? null);
   let session = getAuthSession();
-  // 로그아웃 대기 중에도 공개 조회는 익명으로 보낸다.
-  const publicAuth = typeof config.url === 'string' &&
-    ['/auth/email-domains', '/auth/send-verification/sign-up', '/auth/send-verification/password-reset',
-      '/auth/verify-code', '/auth/password-reset'].includes(config.url);
-  const publicFeed = config.url === '/diary' && config.method?.toLowerCase() === 'get';
+  // 로그아웃 대기 중에도 공개 요청은 익명으로 보낸다.
+  const publicRequest = isPublicRequest(config);
   const anonymousPublicRequest = () => {
     delete config.authSession;
     delete config.headers.Authorization;
@@ -210,14 +226,14 @@ api.interceptors.request.use(async config => {
   };
   const endedUncertain = (current: typeof session) => current.uncertain &&
     (current.transitioning || current.failureId || current.verificationPending);
-  if ((session.loggingOut || endedUncertain(session)) && (publicAuth || publicFeed)) return anonymousPublicRequest();
+  if ((session.loggingOut || endedUncertain(session)) && publicRequest) return anonymousPublicRequest();
   if (session.uncertain && config.url !== '/auth/logout') {
     if (session.transitioning || session.failureId || session.verificationPending) throw new axios.CanceledError();
     const before = requestSession(config) ?? session;
     await withAuthCookieLock(async () => {});
     session = getAuthSession();
     if (!sameSession(before, session)) throw new axios.CanceledError();
-    if ((session.loggingOut || endedUncertain(session)) && (publicAuth || publicFeed)) return anonymousPublicRequest();
+    if ((session.loggingOut || endedUncertain(session)) && publicRequest) return anonymousPublicRequest();
     if (session.uncertain || session.transitioning || session.failureId || session.verificationPending)
       throw new axios.CanceledError();
   }
@@ -225,7 +241,7 @@ api.interceptors.request.use(async config => {
     try { await assertSessionCurrent(session, config.url === '/auth/me' || config.url === '/auth/logout'); }
     catch {
       // 원장 불일치로 화면이 익명 상태에 수렴한 뒤에는 공개 경로만 익명으로 허용한다.
-      if (publicAuth || publicFeed) {
+      if (publicRequest) {
         const { default: useAuthStore } = await import('@/components/store/authStore');
         if (useAuthStore.getState().authStatus === 'anonymous') return anonymousPublicRequest();
       }

@@ -98,6 +98,7 @@ const SessionNotifications = ({ visible, credentialVerified }: { visible: boolea
   const [isLoadingDetail, setIsLoadingDetail] = useState(false);
   const isLoadingDetailRef = useRef(false);
   const mountedRef = useRef(true);
+  const pendingRows = useRef(new Set<number>());
   useEffect(() => {
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
@@ -137,7 +138,7 @@ const SessionNotifications = ({ visible, credentialVerified }: { visible: boolea
   const applyCountChange = (session: AuthSession, initial: CountSnapshot, all = false) => {
     const current = captureCount();
     // 재연결의 서버 초기값이 변경 응답보다 먼저 도착하면 다시 감소시키지 않는다.
-    if (current.version !== initial.version || (all && current.count !== initial.count)) {
+    if (current.version !== initial.version || current.count !== initial.count) {
       requestUnreadSnapshot(session.id);
       publishNotificationChange(session.id, { resync: true });
       return;
@@ -216,7 +217,7 @@ const SessionNotifications = ({ visible, credentialVerified }: { visible: boolea
     return path;
   };
 
-  const handleNotificationClick = async (notification: Notification) => {
+  const openNotification = async (notification: Notification) => {
     const session = getAuthSession();
     const isCurrent = () => mountedRef.current && isCurrentSession(session);
     if (!isCurrent()) return;
@@ -261,6 +262,13 @@ const SessionNotifications = ({ visible, credentialVerified }: { visible: boolea
     }
   };
 
+  const handleNotificationClick = async (notification: Notification) => {
+    if (pendingRows.current.has(notification.id)) return;
+    pendingRows.current.add(notification.id);
+    try { await openNotification(notification); }
+    finally { pendingRows.current.delete(notification.id); }
+  };
+
   const hasDetailHistoryEntryRef = useRef(false);
 
   const handleCloseModal = useCallback(() => {
@@ -294,9 +302,12 @@ const SessionNotifications = ({ visible, credentialVerified }: { visible: boolea
 
   const handleDeleteClick = (e: React.MouseEvent, notification: Notification) => {
     e.stopPropagation();
+    if (pendingRows.current.has(notification.id)) return;
+    pendingRows.current.add(notification.id);
     const session = getAuthSession();
     const isCurrent = () => mountedRef.current && isCurrentSession(session);
     deleteMutation.mutate({ id: notification.id, session, unread: !notification.isRead, count: captureCount() }, {
+      onSettled: () => { pendingRows.current.delete(notification.id); },
       onError: async (error) => {
         if (!isCurrent() || !await verifyCurrent(session)) return;
         if (hasProblemType(error, RESOURCE_NOT_FOUND)) {

@@ -299,4 +299,76 @@ describe('실제 인증 복구와 공유 원장', () => {
     expect(db.read()?.id).toBe(b.id);
   });
 
+
+  it.each(['mismatch', 'unknown'] as const)('%s 상태에서 공개 경로와 메서드만 익명으로 허용한다', async mode => {
+    const ledger = await import('@/lib/auth/sessionLedger');
+    const a = newAuthSession('token-a', 'a'), b = newAuthSession('token-b', 'b');
+    writeAuthSession(a); await ledger.commitAuthSession(a, a, true);
+    if (mode === 'mismatch') {
+      await ledger.commitAuthSession(b, a, true); writeAuthSession(a);
+      localStorage.setItem('auth-storage', JSON.stringify({
+        state: { isLoggedIn: true, user: { id: 'a', email: 'a@example.test', nickname: 'a', avatar: '' } }, version: 0,
+      }));
+      const { default: store } = await import('../authStore');
+      await store.getState().checkAuth();
+      expect(store.getState().authStatus).toBe('anonymous');
+    } else {
+      vi.spyOn(axios, 'post').mockRejectedValue({ response: { status: 503 } });
+      const { refreshAccessToken } = await import('@/lib/auth/tokenManager');
+      await expect(refreshAccessToken(a)).rejects.toThrow();
+    }
+    const { default: api } = await import('@/lib/api/api');
+    const adapter = vi.fn(async config => ({ config, status: 200, statusText: 'OK', data: {}, headers: {} }));
+    api.defaults.adapter = adapter;
+    const gets = ['/auth/email', '/auth/email-domains', '/characters/fixed', '/search', '/diary',
+      '/diary/42', '/comments', '/comments/12/replies', '/users/user-1/profile-preview'];
+    const posts = ['/auth/signup/nickname-reservations', '/auth/send-verification/sign-up',
+      '/auth/send-verification/password-reset', '/auth/verify-code', '/auth/password-reset'];
+    for (const path of gets) await api.get(path);
+    for (const path of posts) await api.post(path, {});
+    expect(adapter).toHaveBeenCalledTimes(gets.length + posts.length);
+    for (const [config] of adapter.mock.calls) {
+      expect(config.headers.Authorization).toBeUndefined();
+      expect(config.authSession).toBeUndefined();
+    }
+    for (const path of ['/auth/me', '/diary/user/a/monthly?year=2026&month=1', '/diary/user/a/gallery',
+      '/diary/ai/generate', '/users/a', '/users/nickname/availability', '/sse/notifications', '/relation',
+      '/characters/fixed/extra', '/comments/12', '/users/a/profile-preview/extra', '/auth/login', '/auth/signup']) {
+      await expect(api.get(path)).rejects.toMatchObject({ code: 'ERR_CANCELED' });
+    }
+    await expect(api.get('/diary/42', { notificationDetail: true })).rejects.toMatchObject({ code: 'ERR_CANCELED' });
+    await expect(api.get('/diary/42', { guardFreshAuth: true })).rejects.toMatchObject({ code: 'ERR_CANCELED' });
+    for (const path of ['/characters/fixed', '/search', '/diary', '/comments', '/auth/email-domains']) {
+      await expect(api.post(path, {})).rejects.toMatchObject({ code: 'ERR_CANCELED' });
+    }
+    await expect(api.patch('/diary/42', {})).rejects.toMatchObject({ code: 'ERR_CANCELED' });
+    await expect(api.delete('/comments/12')).rejects.toMatchObject({ code: 'ERR_CANCELED' });
+    expect(adapter).toHaveBeenCalledTimes(gets.length + posts.length);
+  });
+
+  it('정상 갱신 중 공개 가입·조회 요청은 새 자격을 기다린다', async () => {
+    const ledger = await import('@/lib/auth/sessionLedger');
+    const a = newAuthSession('token-a', 'a');
+    writeAuthSession(a); await ledger.commitAuthSession(a, a, true);
+    const { default: api } = await import('@/lib/api/api');
+    const { refreshAccessToken } = await import('@/lib/auth/tokenManager');
+    let renew!: () => void;
+    const reissue = vi.spyOn(axios, 'post').mockImplementation(async () => {
+      await new Promise<void>(resolve => { renew = resolve; });
+      return { headers: { authorization: 'Bearer renewed-a' } };
+    });
+    vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { user: { id: 'a' } } });
+    const adapter = vi.fn(async config => ({ config, status: 200, statusText: 'OK', data: {}, headers: {} }));
+    api.defaults.adapter = adapter;
+    const refresh = refreshAccessToken(a);
+    await vi.waitFor(() => expect(reissue).toHaveBeenCalledTimes(1));
+    const requests = [api.get('/characters/fixed'), api.post('/auth/signup/nickname-reservations', {}),
+      api.get('/diary/42'), api.get('/comments/12/replies')];
+    await Promise.resolve(); await Promise.resolve();
+    expect(adapter).not.toHaveBeenCalled();
+    renew(); await refresh; await Promise.all(requests);
+    expect(adapter).toHaveBeenCalledTimes(4);
+    for (const [config] of adapter.mock.calls) expect(config.headers.Authorization).toBe('Bearer renewed-a');
+  });
+
 });

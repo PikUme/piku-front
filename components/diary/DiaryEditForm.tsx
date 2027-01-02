@@ -58,7 +58,7 @@ const DiaryEditForm = ({ diaryId }: DiaryEditFormProps) => {
       setErrorMessage(null);
 
       try {
-        const diaryDetail = await getDiaryById(diaryId);
+        const diaryDetail = await getDiaryById(diaryId, false, { authenticated: true });
         setDiary(diaryDetail);
         setStatus(diaryDetail.status);
         setContent(diaryDetail.content);
