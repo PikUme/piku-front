@@ -371,4 +371,92 @@ describe('실제 인증 복구와 공유 원장', () => {
     for (const [config] of adapter.mock.calls) expect(config.headers.Authorization).toBe('Bearer renewed-a');
   });
 
+
+  it('후보 확인 503 뒤 로그아웃 중 로컬 이벤트는 로그아웃을 재진입하지 않는다', async () => {
+    const ledger = await import('@/lib/auth/sessionLedger');
+    const a = newAuthSession('token-a', 'a');
+    writeAuthSession(a); await ledger.commitAuthSession(a, a, true);
+    const { default: store } = await import('../authStore');
+    store.getState().login({ id: 'a', email: 'a@example.test', nickname: 'a', avatar: '' });
+    const reissue = vi.spyOn(axios, 'post').mockResolvedValue({ headers: { authorization: 'Bearer renewed-a' } });
+    const me = vi.spyOn(axios, 'get').mockRejectedValue({ response: { status: 503 } });
+    const { refreshAccessToken } = await import('@/lib/auth/tokenManager');
+    await expect(refreshAccessToken(a)).rejects.toThrow();
+    expect(getAuthSession().verificationPending).toBe(true);
+    const { default: api } = await import('@/lib/api/api');
+    let finish!: () => void;
+    const adapter = vi.fn(async config => {
+      await new Promise<void>(resolve => { finish = resolve; });
+      return { config, status: 204, statusText: 'No Content', data: undefined, headers: {} };
+    });
+    api.defaults.adapter = adapter;
+    const { logout } = await import('@/lib/api/auth');
+    const operation = logout();
+    await vi.waitFor(() => expect(adapter).toHaveBeenCalledTimes(1));
+    const checks = me.mock.calls.length;
+    window.dispatchEvent(new Event('piku-auth-session'));
+    window.dispatchEvent(new Event('piku-auth-session'));
+    await Promise.resolve(); await Promise.resolve();
+    expect(adapter).toHaveBeenCalledTimes(1);
+    expect(me).toHaveBeenCalledTimes(checks);
+    finish(); await operation;
+    expect(store.getState().authStatus).toBe('anonymous');
+    expect(getAuthSession().token).toBeNull();
+    expect(reissue).toHaveBeenCalledTimes(1);
+    expect(adapter).toHaveBeenCalledTimes(1);
+  });
+
+  it('중단된 일반 갱신은 잠금 해제 후 공개 요청만 익명으로 보낸다', async () => {
+    const ledger = await import('@/lib/auth/sessionLedger');
+    const a = newAuthSession('token-a', 'a');
+    writeAuthSession(a); await ledger.commitAuthSession(a, a, true);
+    const uncertain = { ...a, uncertain: true };
+    await ledger.commitAuthSession(uncertain, a);
+    const coordinator = await import('@/lib/auth/sessionCoordinator');
+    let unlock!: () => void;
+    const gate = new Promise<void>(resolve => { unlock = resolve; });
+    const lock = vi.spyOn(coordinator, 'withAuthCookieLock').mockImplementation(async work => {
+      await gate; return work();
+    });
+    const { default: api } = await import('@/lib/api/api');
+    const adapter = vi.fn(async config => ({ config, status: 200, statusText: 'OK', data: {}, headers: {} }));
+    api.defaults.adapter = adapter;
+    const publicRequest = api.get('/characters/fixed');
+    const protectedRequest = expect(api.get('/auth/me')).rejects.toMatchObject({ code: 'ERR_CANCELED' });
+    await vi.waitFor(() => expect(lock).toHaveBeenCalledTimes(2));
+    expect(adapter).not.toHaveBeenCalled();
+    unlock(); await publicRequest; await protectedRequest;
+    expect(adapter).toHaveBeenCalledTimes(1);
+    expect(adapter.mock.calls[0][0].headers.Authorization).toBeUndefined();
+    expect(adapter.mock.calls[0][0].authSession).toBeUndefined();
+    expect(getAuthSession()).toMatchObject({ id: a.id, uncertain: true });
+  });
+
+
+  it('부팅과 다른 탭의 중단 로그아웃 표시는 한 번만 서버에 인계한다', async () => {
+    const ledger = await import('@/lib/auth/sessionLedger');
+    const a = newAuthSession('token-a', 'a');
+    writeAuthSession(a); await ledger.commitAuthSession(a, a, true);
+    const { markSessionLoggingOut } = await import('@/lib/auth/sessionCoordinator');
+    markSessionLoggingOut(a, 'a');
+    const { default: api } = await import('@/lib/api/api');
+    let finish!: () => void;
+    const adapter = vi.fn(async config => {
+      await new Promise<void>(resolve => { finish = resolve; });
+      return { config, status: 204, statusText: 'No Content', data: undefined, headers: {} };
+    });
+    api.defaults.adapter = adapter;
+    const { default: store } = await import('../authStore');
+    await store.getState().checkAuth();
+    await vi.waitFor(() => expect(adapter).toHaveBeenCalledTimes(1));
+    const key = 'piku-auth-logout-v1:' + a.id;
+    window.dispatchEvent(new StorageEvent('storage', { key, newValue: localStorage.getItem(key) }));
+    await Promise.resolve(); await Promise.resolve();
+    expect(adapter).toHaveBeenCalledTimes(1);
+    finish();
+    await vi.waitFor(() => expect(getAuthSession().token).toBeNull());
+    expect(store.getState().authStatus).toBe('anonymous');
+    expect(adapter).toHaveBeenCalledTimes(1);
+  });
+
 });

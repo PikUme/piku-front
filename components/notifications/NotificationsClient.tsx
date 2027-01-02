@@ -202,6 +202,8 @@ const SessionNotifications = ({ visible, credentialVerified }: { visible: boolea
       if (unread) applyCountChange(session, count);
       else publishNotificationChange(session.id);
     },
+    // 연속 삭제로 observer가 바뀌어도 각 요청의 행 잠금을 해제한다.
+    onSettled: (_result, _error, { id }) => { pendingRows.current.delete(id); },
   });
 
   const resolveNotificationNavigationPath = (notification: Notification) => {
@@ -307,7 +309,6 @@ const SessionNotifications = ({ visible, credentialVerified }: { visible: boolea
     const session = getAuthSession();
     const isCurrent = () => mountedRef.current && isCurrentSession(session);
     deleteMutation.mutate({ id: notification.id, session, unread: !notification.isRead, count: captureCount() }, {
-      onSettled: () => { pendingRows.current.delete(notification.id); },
       onError: async (error) => {
         if (!isCurrent() || !await verifyCurrent(session)) return;
         if (hasProblemType(error, RESOURCE_NOT_FOUND)) {

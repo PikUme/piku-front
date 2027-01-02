@@ -233,7 +233,8 @@ api.interceptors.request.use(async config => {
     await withAuthCookieLock(async () => {});
     session = getAuthSession();
     if (!sameSession(before, session)) throw new axios.CanceledError();
-    if ((session.loggingOut || endedUncertain(session)) && publicRequest) return anonymousPublicRequest();
+    // 잠금이 풀린 뒤에도 불확실하면 종료된 갱신으로 보고 공개 요청만 익명으로 보낸다.
+    if ((session.loggingOut || session.uncertain) && publicRequest) return anonymousPublicRequest();
     if (session.uncertain || session.transitioning || session.failureId || session.verificationPending)
       throw new axios.CanceledError();
   }

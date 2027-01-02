@@ -620,6 +620,35 @@ describe('NotificationsClient', () => {
     });
   });
 
+  it.each(['read', 'delete'] as const)('다른 행 삭제 뒤 지연 실패한 행의 %s 잠금을 해제한다', async retry => {
+    mockGetNotifications.mockResolvedValue(makePage([
+      makeNotification({ id: 1, message: 'first row' }),
+      makeNotification({ id: 2, message: 'second row' }),
+    ]));
+    let failFirst!: () => void, finishSecond!: () => void;
+    mockDeleteNotification
+      .mockReturnValueOnce(new Promise((_resolve, reject) => { failFirst = () => reject(new Error('500')); }))
+      .mockReturnValueOnce(new Promise(resolve => { finishSecond = () => resolve(undefined); }));
+    const view = renderClient();
+    try {
+      const first = await within(view.container).findByText('first row');
+      const second = await within(view.container).findByText('second row');
+      const firstDelete = first.closest('div.flex.items-center.justify-between')!.querySelector('button')!;
+      const secondDelete = second.closest('div.flex.items-center.justify-between')!.querySelector('button')!;
+      fireEvent.click(firstDelete);
+      await waitFor(() => expect(mockDeleteNotification).toHaveBeenCalledWith(1));
+      fireEvent.click(secondDelete);
+      await waitFor(() => expect(mockDeleteNotification).toHaveBeenCalledWith(2));
+      await act(async () => { finishSecond(); });
+      await act(async () => { failFirst(); });
+      fireEvent.click(retry === 'read' ? first : firstDelete);
+      await waitFor(() => {
+        if (retry === 'read') expect(mockMarkNotificationAsRead).toHaveBeenCalledWith(1);
+        else expect(mockDeleteNotification).toHaveBeenCalledTimes(3);
+      });
+    } finally { view.unmount(); view.queryClient.clear(); }
+  });
+
   it.each(['same', 'different'] as const)('두 탭의 %s 항목 읽음 응답이 겹치면 서버 수로 재동기화한다', async kind => {
     mockUnreadCountState.value = 7;
     mockGetNotifications.mockResolvedValue(makePage([

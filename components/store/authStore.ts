@@ -288,7 +288,8 @@ if (typeof window !== 'undefined') {
   window.addEventListener('piku-auth-session', () => {
     const current = getAuthSession();
     // 로그인 시도는 완료 후, 갱신 결과 불명은 잠금 해제 후 화면 상태에 반영한다.
-    if (current.token && !isLoginAttemptPending() && (current.failureId || current.transitioning || current.verificationPending))
+    if (current.token && !current.loggingOut && !isLoginAttemptPending() &&
+        (current.failureId || current.transitioning || current.verificationPending))
       void useAuthStore.getState().checkAuth();
   });
 
