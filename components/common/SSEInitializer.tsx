@@ -179,6 +179,8 @@ const SSEInitializer = () => {
         if (sameSession(owner, current)) sharedWorkerConnection?.postSessionChanged(current);
         else sharedWorkerConnection?.dispose();
       };
+      const handlePageHide = () => { sharedWorkerConnection?.dispose(); sharedWorkerConnection = null; };
+      window.addEventListener('pagehide', handlePageHide);
       window.addEventListener('piku-auth-session', handleSessionChange);
       window.addEventListener('storage', handleSessionChange);
       document.addEventListener('visibilitychange', handleWorkerVisibilityChange);
@@ -186,6 +188,7 @@ const SSEInitializer = () => {
       return () => {
         isMounted = false;
         sharedWorkerConnection?.dispose();
+        window.removeEventListener('pagehide', handlePageHide);
         window.removeEventListener('piku-auth-session', handleSessionChange);
         window.removeEventListener('storage', handleSessionChange);
         document.removeEventListener(
@@ -305,6 +308,12 @@ const SSEInitializer = () => {
       clearReconnectTimeout();
       if (current.token && !current.loggingOut) connect(current.token, current);
     };
+    const handlePageHide = () => {
+      clearReconnectTimeout();
+      eventSourceRef.current?.close();
+      eventSourceRef.current = null;
+    };
+    window.addEventListener('pagehide', handlePageHide);
     window.addEventListener('piku-auth-session', handleSessionChange);
     window.addEventListener('storage', handleSessionChange);
     document.addEventListener('visibilitychange', handleVisibilityChange);
@@ -316,6 +325,7 @@ const SSEInitializer = () => {
         eventSourceRef.current.close();
         eventSourceRef.current = null;
       }
+      window.removeEventListener('pagehide', handlePageHide);
       window.removeEventListener('piku-auth-session', handleSessionChange);
       window.removeEventListener('storage', handleSessionChange);
       document.removeEventListener('visibilitychange', handleVisibilityChange);

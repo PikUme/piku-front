@@ -4,6 +4,8 @@ vi.mock('@/lib/auth/sessionLedger', async () => {
   const sessions = await import('@/lib/auth/sessionCoordinator');
   return {
     hasSharedSessionLedger: () => true,
+    assertSessionCurrent: async () => {},
+    markLedgerLoggingOut: async () => {},
     commitAuthSession: async (next: import('@/lib/auth/sessionCoordinator').AuthSession) => sessions.writeAuthSession(next),
     verifyNotificationSession: async (expected: import('@/lib/auth/sessionCoordinator').AuthSession) => expected,
     assertNotificationSession: async (expected: import('@/lib/auth/sessionCoordinator').AuthSession, userId: string) => {
@@ -780,7 +782,7 @@ it.each(
     if (session === 'logout') markSessionLoggingOut(original);
     await act(async () => { finish(); });
     if (session === 'same') {
-      await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ['notifications'] }));
+      await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ['notifications', 'a', original.id] }));
       expect(mockUnreadCountState.value).toBe(action === 'all' ? 0 : 2);
       expect(mockPublishUnreadCountToSseWorker).toHaveBeenCalledWith(action === 'all' ? 0 : 2, original.id);
     } else {

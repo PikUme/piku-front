@@ -92,6 +92,7 @@ export const createSseSharedWorkerConnection = ({
 
     let disposed = false;
     let ready = false;
+    let heartbeat: ReturnType<typeof setInterval> | undefined;
     const fail = () => {
       if (disposed) return;
       dispose();
@@ -102,6 +103,7 @@ export const createSseSharedWorkerConnection = ({
       if (disposed) return;
       disposed = true;
       clearTimeout(timer);
+      if (heartbeat) clearInterval(heartbeat);
       worker.onerror = null;
       port.onmessage = null;
       port.onmessageerror = null;
@@ -113,7 +115,12 @@ export const createSseSharedWorkerConnection = ({
     port.onmessageerror = fail;
     port.onmessage = (event: MessageEvent<SseWorkerToTabMessage>) => {
       if (disposed) return;
-      if (event.data.type === 'READY') { ready = true; clearTimeout(timer); return; }
+      if (event.data.type === 'PORT_EXPIRED') { fail(); return; }
+      if (event.data.type === 'READY') {
+        ready = true; clearTimeout(timer);
+        heartbeat = setInterval(() => port.postMessage({ type: 'PING', clientId }), 30000);
+        return;
+      }
       if (ready) onMessage(event.data);
     };
     port.start();

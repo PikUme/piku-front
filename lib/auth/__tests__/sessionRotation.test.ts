@@ -4,6 +4,8 @@ vi.mock('@/lib/auth/sessionLedger', async () => {
   const sessions = await import('@/lib/auth/sessionCoordinator');
   return {
     hasSharedSessionLedger: () => true,
+    assertSessionCurrent: async () => {},
+    markLedgerLoggingOut: async () => {},
     commitAuthSession: async (next: import('@/lib/auth/sessionCoordinator').AuthSession) => sessions.writeAuthSession(next),
     verifyNotificationSession: async (expected: import('@/lib/auth/sessionCoordinator').AuthSession) => expected,
     assertNotificationSession: async (expected: import('@/lib/auth/sessionCoordinator').AuthSession, userId: string) => {

@@ -4,6 +4,8 @@ vi.mock('@/lib/auth/sessionLedger', async () => {
   const sessions = await import('@/lib/auth/sessionCoordinator');
   return {
     hasSharedSessionLedger: () => true,
+    assertSessionCurrent: async () => {},
+    markLedgerLoggingOut: async () => {},
     commitAuthSession: async (next: import('@/lib/auth/sessionCoordinator').AuthSession) => sessions.writeAuthSession(next),
     verifyNotificationSession: async (expected: import('@/lib/auth/sessionCoordinator').AuthSession) => expected,
     assertNotificationSession: async (expected: import('@/lib/auth/sessionCoordinator').AuthSession, userId: string) => {
@@ -80,9 +82,10 @@ it('SSE와 일반 API의 동시 401은 한 번 갱신하고 새 토큰으로 연
   });
 
   render(<SSEInitializer />);
+  await act(async () => {});
   expect(sources).toHaveLength(1);
   expect(sources[0].headers.Authorization).toBe('Bearer old-access');
-  act(() => sources[0].onerror?.({ status: 401 }));
+  await act(async () => sources[0].onerror?.({ status: 401 }));
   const request = api.get('/relation', { adapter });
   await waitFor(() => expect(adapter).toHaveBeenCalledTimes(1));
   await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));

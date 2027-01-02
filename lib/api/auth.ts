@@ -1,4 +1,4 @@
-import { commitAuthSession } from '@/lib/auth/sessionLedger';
+import { commitAuthSession, markLedgerLoggingOut } from '@/lib/auth/sessionLedger';
 import { verifyBearerUser } from '@/lib/auth/verifyBearer';
 import api from '@/lib/api/api';
 import {
@@ -119,7 +119,7 @@ export const login = (data: LoginData) => withAuthCookieLock(async () => {
       try {
         if (getAuthSession().id === previous.id) {
           await verifyBearerUser(previous.token!, previous.userId);
-          if (getAuthSession().id === previous.id) await commitAuthSession({ ...previous, uncertain: undefined, transitioning: undefined }, loginSnapshot);
+          if (getAuthSession().id === previous.id) await commitAuthSession({ ...previous, uncertain: undefined, transitioning: undefined }, loginSnapshot, true);
         }
       } catch { /* 유효성을 확인하지 못하면 알림을 계속 중단한다. */ }
     }
@@ -134,7 +134,7 @@ export const login = (data: LoginData) => withAuthCookieLock(async () => {
   if (getAuthSession().id !== previous.id) throw new Error('인증 세션이 변경되었습니다.');
   const next = newAuthSession(token, userId);
   try {
-    await commitAuthSession(next, loginSnapshot);
+    await commitAuthSession(next, loginSnapshot, true);
   } catch (error) {
     // 비교가 실패한 경우 다른 로그인을 정리하지 않는다.
     if (getAuthSession().id === loginSnapshot.id && !(error instanceof AuthSessionChangedError)) {
@@ -189,7 +189,9 @@ export const logout = (): Promise<void> => {
   const owner = hasMismatchedTokenOwner(expected) ? undefined :
     getLogoutOwner(expected) ?? expected.userId ?? getStoredLogoutUserId();
   if (expected.token) markSessionLoggingOut(expected, owner);
+  const revoke = expected.token ? markLedgerLoggingOut(expected).catch(() => {}) : Promise.resolve();
   return withAuthCookieLock(async () => {
+    await revoke;
     const current = getAuthSession();
     if (!sameSession(expected, current)) return;
     // 저장된 현재 세션의 계정만 정리한다. 확인할 수 없으면 초안을 보존한다.
@@ -237,7 +239,14 @@ export const logout = (): Promise<void> => {
         }
         const anonymous = newAuthSession(null);
         try { await commitAuthSession(anonymous, finalSession); }
-        catch { return; }
+        catch {
+          const latest = getAuthSession();
+          if (latest.id !== finalSession.id || latest.revision !== finalSession.revision ||
+              latest.token !== finalSession.token) return;
+          // 저장 공간이 없어도 현재 세션의 로컬 자격은 제거한다.
+          try { localStorage.removeItem('piku-auth-session-v1'); } catch { /* 저장소 오류 */ }
+          try { localStorage.removeItem('am'); } catch { /* 저장소 오류 */ }
+        }
         localStorage.removeItem('auth-storage');
         localStorage.removeItem('deviceId');
         try { useAuthStore.getState().logout(); } catch { /* 저장 공간 오류 */ }

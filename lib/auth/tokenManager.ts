@@ -106,7 +106,7 @@ export const refreshAccessTokenWhileLocked = async (expected: AuthSession, forLo
       }
       const verifiedId = await verifyBearerUser(token, owner);
       if (!sameSession(current, getAuthSession())) throw new AuthSessionChangedError();
-      await commitAuthSession({ ...current, userId: verifiedId, revision: current.revision + 1, token, uncertain: undefined, failureId: undefined, ...(getAuthSession().loggingOut ? { loggingOut: true } : {}) }, refreshSnapshot);
+      await commitAuthSession({ ...current, userId: verifiedId, revision: current.revision + 1, token, uncertain: undefined, failureId: undefined, ...(getAuthSession().loggingOut ? { loggingOut: true } : {}) }, refreshSnapshot, true);
       return token;
     } catch (error) {
       if (!sameSession(current, getAuthSession())) throw error;

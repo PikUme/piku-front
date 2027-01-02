@@ -34,6 +34,7 @@ interface SseEventSourceOptions {
 }
 
 interface CreateControllerOptions {
+  isSessionCurrent?: (session: AuthSession) => Promise<boolean>;
   createEventSource: (
     url: string,
     options: SseEventSourceOptions,
@@ -43,6 +44,7 @@ interface CreateControllerOptions {
 interface PortState {
   clientId: string | null;
   port: SseWorkerMessagePort;
+  lease?: ReturnType<typeof setTimeout>;
 }
 
 const getSseErrorStatus = (event: unknown): number | undefined => {
@@ -61,6 +63,7 @@ const normalizeUnreadCount = (count: number): number =>
 
 export const createSseSharedWorkerController = ({
   createEventSource,
+  isSessionCurrent,
 }: CreateControllerOptions) => {
   const ports = new Map<SseWorkerMessagePort, PortState>();
   let token: string | null = null;
@@ -133,7 +136,7 @@ export const createSseSharedWorkerController = ({
   const hasConnectedPort = () =>
     Array.from(ports.values()).some(({ clientId }) => clientId !== null);
 
-  const connect = () => {
+  const connectNow = () => {
     if (!token || session?.loggingOut || !serverUrl || !hasConnectedPort() || isRefreshingToken) {
       return;
     }
@@ -159,7 +162,7 @@ export const createSseSharedWorkerController = ({
       transportErrorCount = 0;
     };
 
-    eventSource.onmessage = (event) => {
+    const receiveMessage = (event: { data: string }) => {
       if (eventSource !== source) return;
       if (isFirstMessage) {
         const nextCount = parseInt(event.data, 10);
@@ -175,6 +178,14 @@ export const createSseSharedWorkerController = ({
 
       unreadCount += 1;
       broadcast({ type: 'SET_UNREAD_COUNT', count: unreadCount });
+    };
+
+    eventSource.onmessage = event => {
+      if (!isSessionCurrent || !session) { receiveMessage(event); return; }
+      const owner = session;
+      void isSessionCurrent(owner).then(valid => {
+        if (valid && session === owner && eventSource === source) receiveMessage(event);
+      }).catch(() => {});
     };
 
     eventSource.onerror = (event) => {
@@ -198,6 +209,19 @@ export const createSseSharedWorkerController = ({
 
       scheduleReconnect();
     };
+  };
+
+  let pendingConnection = 0;
+  const connect = () => {
+    if (!isSessionCurrent) { connectNow(); return; }
+    const owner = session;
+    const attempt = ++pendingConnection;
+    if (!owner || owner.loggingOut || owner.uncertain) return;
+    void isSessionCurrent(owner).then(valid => {
+      if (attempt !== pendingConnection || session !== owner) return;
+      if (valid) connectNow();
+      else { clearReconnectTimeout(); clearRefreshTimeout(); closeEventSource(); token = null; }
+    }).catch(() => { if (attempt === pendingConnection) { closeEventSource(); token = null; } });
   };
 
   const scheduleReconnect = () => {
@@ -245,6 +269,8 @@ export const createSseSharedWorkerController = ({
   };
 
   const removePort = (port: SseWorkerMessagePort) => {
+    const lease = ports.get(port)?.lease;
+    if (lease) clearTimeout(lease);
     ports.delete(port);
     if (refreshPort === port) {
       isRefreshingToken = false;
@@ -268,6 +294,16 @@ export const createSseSharedWorkerController = ({
     }
   };
 
+  const renewLease = (port: SseWorkerMessagePort) => {
+    const state = ports.get(port);
+    if (!state) return;
+    if (state.lease) clearTimeout(state.lease);
+    state.lease = setTimeout(() => {
+      postToPort(port, { type: 'PORT_EXPIRED' });
+      removePort(port);
+    }, 300000);
+  };
+
   const handleMessage = (
     port: SseWorkerMessagePort,
     message: SseTabToWorkerMessage,
@@ -285,7 +321,11 @@ export const createSseSharedWorkerController = ({
         (message.session.id !== session.id || message.session.userId !== session.userId)) return;
 
     switch (message.type) {
+      case 'PING':
+        renewLease(port);
+        break;
       case 'CONNECT':
+        renewLease(port);
         if (state) {
           state.clientId = message.clientId;
         }

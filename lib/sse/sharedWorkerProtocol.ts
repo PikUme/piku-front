@@ -1,6 +1,7 @@
 import type { AuthSession } from '@/lib/auth/sessionCoordinator';
 
 export type SseTabToWorkerMessage =
+  | { type: 'PING'; clientId: string }
   | {
       type: 'CONNECT';
       clientId: string;
@@ -49,6 +50,7 @@ export type SseTabToWorkerMessage =
     };
 
 export type SseWorkerToTabMessage =
+  | { type: 'PORT_EXPIRED' }
   | { type: 'READY' }
   | {
       type: 'SET_UNREAD_COUNT';

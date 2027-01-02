@@ -1,4 +1,4 @@
-import { assertNotificationSession } from '@/lib/auth/sessionLedger';
+import { assertNotificationSession, assertSessionCurrent } from '@/lib/auth/sessionLedger';
 import { hasProblemType } from '@/lib/utils/apiError';
 // api.ts
 import axios, { AxiosError, AxiosHeaders, type AxiosRequestConfig, InternalAxiosRequestConfig } from 'axios';
@@ -194,6 +194,10 @@ api.interceptors.request.use(async config => {
   }
 
   const session = getAuthSession();
+  if (session.token && config.authSession) {
+    try { await assertSessionCurrent(session, config.url === '/auth/me' || config.url === '/auth/logout'); }
+    catch { throw new axios.CanceledError(); }
+  }
   if (hasMismatchedTokenOwner(session)) {
     if (!session.loggingOut) await handleAuthFailure(session);
     throw new axios.CanceledError();
@@ -269,6 +273,10 @@ api.interceptors.response.use(
     // 로그아웃 전에 보낸 일반 요청은 화면의 인증 상태를 복원할 수 없다.
     if (current.loggingOut && response.config.authSession && response.config.url !== '/auth/logout' && !sentDiaryCreated)
       throw new axios.CanceledError();
+    if (current.token && response.config.authSession && response.config.url !== '/auth/logout' && !sentDiaryCreated) {
+      try { await assertSessionCurrent(current, response.config.url === '/auth/me'); }
+      catch { throw new axios.CanceledError(); }
+    }
     if (response.config.notificationDetail ||
         (typeof response.config.url === 'string' && /^\/sse(?:\/|$)/.test(response.config.url))) {
       const expected = requestSession(response.config);

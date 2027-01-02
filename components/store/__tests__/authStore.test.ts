@@ -1,3 +1,7 @@
+vi.mock('@/lib/auth/sessionLedger', async importOriginal => ({
+  ...await importOriginal<typeof import('@/lib/auth/sessionLedger')>(),
+  verifyNotificationSession: vi.fn(async session => session),
+}));
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { act } from '@testing-library/react';
 import useAuthStore from '../authStore';

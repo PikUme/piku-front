@@ -4,6 +4,8 @@ vi.mock('@/lib/auth/sessionLedger', async () => {
   const sessions = await import('@/lib/auth/sessionCoordinator');
   return {
     hasSharedSessionLedger: () => true,
+    assertSessionCurrent: async () => {},
+    markLedgerLoggingOut: async () => {},
     commitAuthSession: async (next: import('@/lib/auth/sessionCoordinator').AuthSession) => sessions.writeAuthSession(next),
     verifyNotificationSession: async (expected: import('@/lib/auth/sessionCoordinator').AuthSession) => expected,
     assertNotificationSession: async (expected: import('@/lib/auth/sessionCoordinator').AuthSession, userId: string) => {
@@ -44,7 +46,7 @@ vi.mock('@/lib/auth/tokenManager', () => ({
   refreshAccessToken: refreshAccessTokenMock,
 }));
 
-vi.mock('event-source-polyfill', () => {
+vi.mock('event-source-polyfill', async () => {
   class MockEventSourcePolyfill {
     onopen?: () => void;
     onerror?: (event?: unknown) => void;
@@ -96,7 +98,7 @@ const setUserAgent = (userAgent: string) => {
   });
 };
 
-describe('SSEInitializer', () => {
+describe('SSEInitializer', async () => {
   beforeEach(() => {
     localStorage.clear();
     writeAuthSession(newAuthSession('access-token', 'u1'));
@@ -121,10 +123,11 @@ describe('SSEInitializer', () => {
     delete process.env.NEXT_PUBLIC_E2E_TEST;
   });
 
-  it('SharedWorker 지원 환경에서는 직접 SSE 대신 worker port에 연결 정보를 보낸다', () => {
+  it('SharedWorker 지원 환경에서는 직접 SSE 대신 worker port에 연결 정보를 보낸다', async () => {
     vi.stubGlobal('SharedWorker', MockSharedWorker);
 
     render(<SSEInitializer />);
+    await act(async () => {});
 
     expect(sharedWorkerPorts).toHaveLength(1);
     expect(eventSources).toHaveLength(0);
@@ -137,19 +140,20 @@ describe('SSEInitializer', () => {
     }));
   });
 
-  it('SharedWorker가 전달한 unread count 메시지를 notificationStore에 반영한다', () => {
+  it('SharedWorker가 전달한 unread count 메시지를 notificationStore에 반영한다', async () => {
     vi.stubGlobal('SharedWorker', MockSharedWorker);
 
     render(<SSEInitializer />);
+    await act(async () => {});
 
-    act(() => {
+    await act(async () => {
       sharedWorkerPorts[0].receive({ type: 'READY' });
       sharedWorkerPorts[0].receive({ type: 'SET_UNREAD_COUNT', count: 4 });
     });
 
     expect(useNotificationStore.getState().unreadCount).toBe(4);
 
-    act(() => {
+    await act(async () => {
       sharedWorkerPorts[0].receive({ type: 'INCREMENT_UNREAD_COUNT' });
     });
 
@@ -160,6 +164,7 @@ describe('SSEInitializer', () => {
     vi.stubGlobal('SharedWorker', MockSharedWorker);
 
     render(<SSEInitializer />);
+    await act(async () => {});
 
     getAccessTokenMock.mockReturnValue('new-access-token');
     await act(async () => {
@@ -195,43 +200,46 @@ describe('SSEInitializer', () => {
     ],
   ])(
     '%s에서는 SharedWorker가 있어도 직접 SSE fallback을 사용한다',
-    (_browserName, userAgent) => {
+    async (_browserName, userAgent) => {
       vi.stubGlobal('SharedWorker', MockSharedWorker);
       setUserAgent(userAgent);
 
       render(<SSEInitializer />);
+    await act(async () => {});
 
       expect(sharedWorkerPorts).toHaveLength(0);
       expect(eventSources).toHaveLength(1);
     },
   );
 
-  it('상태 코드 없는 네트워크 오류에서는 토큰 재발급을 시도하지 않는다', () => {
+  it('상태 코드 없는 네트워크 오류에서는 토큰 재발급을 시도하지 않는다', async () => {
     render(<SSEInitializer />);
+    await act(async () => {});
 
     expect(eventSources).toHaveLength(1);
 
-    act(() => {
-      eventSources[0].onerror?.({ error: new Error('NetworkError') });
+    await act(async () => {
+      await eventSources[0].onerror?.({ error: new Error('NetworkError') });
     });
 
     expect(refreshAccessTokenMock).not.toHaveBeenCalled();
   });
 
-  it('서버 일시 장애 응답에서는 기존 토큰으로 지연 재연결한다', () => {
+  it('서버 일시 장애 응답에서는 기존 토큰으로 지연 재연결한다', async () => {
     vi.useFakeTimers();
     render(<SSEInitializer />);
+    await act(async () => {});
 
     expect(eventSources).toHaveLength(1);
 
-    act(() => {
-      eventSources[0].onerror?.({ status: 503 });
+    await act(async () => {
+      await eventSources[0].onerror?.({ status: 503 });
     });
 
     expect(refreshAccessTokenMock).not.toHaveBeenCalled();
     expect(eventSources).toHaveLength(1);
 
-    act(() => {
+    await act(async () => {
       vi.advanceTimersByTime(3000);
     });
 
@@ -239,92 +247,96 @@ describe('SSEInitializer', () => {
     expect(eventSources).toHaveLength(2);
   });
 
-  it('연속된 일시 장애에서는 재연결 지연을 지수 backoff로 늘린다', () => {
+  it('연속된 일시 장애에서는 재연결 지연을 지수 backoff로 늘린다', async () => {
     vi.useFakeTimers();
     render(<SSEInitializer />);
+    await act(async () => {});
 
-    act(() => {
-      eventSources[0].onerror?.({ status: 503 });
+    await act(async () => {
+      await eventSources[0].onerror?.({ status: 503 });
       vi.advanceTimersByTime(3000);
     });
 
     expect(eventSources).toHaveLength(2);
 
-    act(() => {
-      eventSources[1].onerror?.({ status: 503 });
+    await act(async () => {
+      await eventSources[1].onerror?.({ status: 503 });
       vi.advanceTimersByTime(5999);
     });
 
     expect(eventSources).toHaveLength(2);
 
-    act(() => {
+    await act(async () => {
       vi.advanceTimersByTime(1);
     });
 
     expect(eventSources).toHaveLength(3);
   });
 
-  it('상태 코드 없는 전송 오류가 반복되면 자동 재연결을 중단한다', () => {
+  it('상태 코드 없는 전송 오류가 반복되면 자동 재연결을 중단한다', async () => {
     vi.useFakeTimers();
     render(<SSEInitializer />);
+    await act(async () => {});
 
-    act(() => {
-      eventSources[0].onerror?.({ error: new Error('NetworkError') });
+    await act(async () => {
+      await eventSources[0].onerror?.({ error: new Error('NetworkError') });
       vi.advanceTimersByTime(3000);
     });
 
     expect(eventSources).toHaveLength(2);
 
-    act(() => {
-      eventSources[1].onerror?.({ error: new Error('NetworkError') });
+    await act(async () => {
+      await eventSources[1].onerror?.({ error: new Error('NetworkError') });
       vi.advanceTimersByTime(6000);
     });
 
     expect(eventSources).toHaveLength(3);
 
-    act(() => {
-      eventSources[2].onerror?.({ error: new Error('NetworkError') });
+    await act(async () => {
+      await eventSources[2].onerror?.({ error: new Error('NetworkError') });
       vi.advanceTimersByTime(30000);
     });
 
     expect(eventSources).toHaveLength(3);
   });
 
-  it('연결이 성공하면 재연결 지연을 초기값으로 되돌린다', () => {
+  it('연결이 성공하면 재연결 지연을 초기값으로 되돌린다', async () => {
     vi.useFakeTimers();
     render(<SSEInitializer />);
+    await act(async () => {});
 
-    act(() => {
-      eventSources[0].onerror?.({ status: 503 });
+    await act(async () => {
+      await eventSources[0].onerror?.({ status: 503 });
       vi.advanceTimersByTime(3000);
     });
 
     expect(eventSources).toHaveLength(2);
 
-    act(() => {
+    await act(async () => {
       eventSources[1].onopen?.();
-      eventSources[1].onerror?.({ status: 503 });
+      await eventSources[1].onerror?.({ status: 503 });
       vi.advanceTimersByTime(2999);
     });
 
     expect(eventSources).toHaveLength(2);
 
-    act(() => {
+    await act(async () => {
       vi.advanceTimersByTime(1);
     });
 
     expect(eventSources).toHaveLength(3);
   });
 
-  it('직접 SSE는 로그아웃 시작 시 연결을 닫고 늦은 이벤트를 무시한다', () => {
+  it('직접 SSE는 로그아웃 시작 시 연결을 닫고 늦은 이벤트를 무시한다', async () => {
     vi.stubGlobal('SharedWorker', undefined);
     render(<SSEInitializer />);
+    await act(async () => {});
     expect(eventSources).toHaveLength(1);
     const source = eventSources[0];
     expect(source.close).not.toHaveBeenCalled();
-    act(() => markSessionLoggingOut(getAuthSession()));
+    await act(async () => markSessionLoggingOut(getAuthSession()));
     expect(source.close).toHaveBeenCalledTimes(1);
-    act(() => source.onmessage?.({ data: '99' }));
+    await act(async () => source.onmessage?.({ data: '99' }));
     expect(useNotificationStore.getState().unreadCount).toBe(0);
   });
 });

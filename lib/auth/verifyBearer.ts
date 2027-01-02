@@ -18,4 +18,3 @@ export const verifyBearerUser = async (token: string, expectedId?: string): Prom
   if (expectedId && id !== expectedId) throw new BearerUserMismatchError();
   return id;
 };
-

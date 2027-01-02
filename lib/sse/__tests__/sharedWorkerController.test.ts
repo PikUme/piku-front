@@ -119,3 +119,52 @@ describe('세션별 SSE 워커', () => {
     expect(port.postMessage.mock.calls.some(([m]) => m.type === 'REQUEST_TOKEN_REFRESH')).toBe(false);
   });
 });
+
+it('원장이 바뀌면 지연된 연결과 이벤트를 사용하지 않는다', async () => {
+  vi.useFakeTimers();
+  let valid = true;
+  let release!: (valid: boolean) => void;
+  const sources: Source[] = [];
+  const guard = vi.fn(async () => valid);
+  const controller = createSseSharedWorkerController({
+    isSessionCurrent: guard,
+    createEventSource: () => { const source = new Source(); sources.push(source); return source; },
+  });
+  const port = new Port();
+  controller.connectPort(port);
+  port.send({ type: 'CONNECT', clientId: 'tab', session: a, token: a.token!, serverUrl: '/api' });
+  await Promise.resolve();
+  expect(sources).toHaveLength(1);
+  port.postMessage.mockClear();
+  guard.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+  sources[0].onmessage?.({ data: '13' });
+  valid = false;
+  release(false);
+  await Promise.resolve();
+  expect(port.postMessage).not.toHaveBeenCalled();
+  sources[0].onerror?.({ status: 503 });
+  try {
+    vi.advanceTimersByTime(3000);
+    await Promise.resolve();
+    expect(sources).toHaveLength(1);
+    expect(sources[0].close).toHaveBeenCalled();
+  } finally { vi.useRealTimers(); }
+});
+
+it('탭이 사라져 포트 갱신이 없으면 연결을 닫고 ping은 만료를 연장한다', () => {
+  vi.useFakeTimers();
+  try {
+    const source = new Source();
+    const controller = createSseSharedWorkerController({ createEventSource: () => source });
+    const port = new Port();
+    controller.connectPort(port);
+    port.send({ type: 'CONNECT', clientId: 'tab', session: a, token: a.token!, serverUrl: '/api' });
+    vi.advanceTimersByTime(250000);
+    port.send({ type: 'PING', clientId: 'tab' });
+    vi.advanceTimersByTime(250000);
+    expect(source.close).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(50000);
+    expect(port.postMessage).toHaveBeenCalledWith({ type: 'PORT_EXPIRED' });
+    expect(source.close).toHaveBeenCalled();
+  } finally { vi.useRealTimers(); }
+});

@@ -16,6 +16,10 @@ interface AuthState {
 }
 
 let authCheckPromise: Promise<void> | null = null;
+let verifiedAuthStamp: string | null = null;
+const authStamp = (session: AuthSession, userId: string) =>
+  JSON.stringify([session.id, session.revision, session.userId, userId, !!session.loggingOut,
+    !!session.uncertain, !!session.transitioning, session.failureId]);
 let authCheckSession: AuthSession | null = null;
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
 let skipAuthPersistence = false;
@@ -34,6 +38,8 @@ const useAuthStore = create<AuthState>()(
       user: null,
 
       login: (user) => {
+        const session = getAuthSession();
+        verifiedAuthStamp = session.userId === user.id ? authStamp(session, user.id) : null;
         set({
           authStatus: 'authenticated',
           isLoggedIn: true,
@@ -41,12 +47,20 @@ const useAuthStore = create<AuthState>()(
         });
       },
       logout: () => {
+        verifiedAuthStamp = null;
         set({ authStatus: 'anonymous', isLoggedIn: false, user: null });
         if (typeof window !== 'undefined') {
           localStorage.removeItem(AUTH_TOKEN_KEY);
         }
       },
       checkAuth: async () => {
+        const setChecking = (user: User | null) => {
+          // 확인 중인 화면 상태를 다른 탭의 영구 로그인 상태에 쓰지 않는다.
+          const previous = skipAuthPersistence;
+          skipAuthPersistence = true;
+          try { set({ authStatus: 'checking', isLoggedIn: false, user }); }
+          finally { skipAuthPersistence = previous; }
+        };
         // persist 미들웨어가 accessToken을 localStorage에서 로드한 후 호출되어야 함.
         // (onRehydrateStorage 콜백을 통해)
         if (typeof window !== 'undefined') {
@@ -59,13 +73,36 @@ const useAuthStore = create<AuthState>()(
           }
           const user = get().user;
           if (token && user && (!session.userId || session.userId === user.id)) {
-            set({
-              authStatus: 'authenticated',
-              isLoggedIn: true,
-              user: normalizeUser(user),
-            });
-            // refreshToken은 HttpOnly이므로 클라이언트에서 읽거나 설정하지 않음.
-            // 로그인 시 스토어에 저장했던 refreshToken은 페이지 새로고침 후에는 null일 수 있음.
+            if (get().authStatus === 'authenticated' && get().isLoggedIn &&
+                verifiedAuthStamp === authStamp(session, user.id)) return;
+            if (get().authStatus !== 'checking' || get().isLoggedIn) setChecking(user);
+            try {
+              const { verifyNotificationSession } = await import('@/lib/auth/sessionLedger');
+              const verified = await verifyNotificationSession(session, user.id);
+              const latest = getAuthSession();
+              if (!sameSession(verified, latest) || latest.loggingOut) return get().checkAuth();
+              verifiedAuthStamp = authStamp(latest, user.id);
+              if (get().authStatus !== 'authenticated' || !get().isLoggedIn || get().user?.id !== user.id)
+                set({ authStatus: 'authenticated', isLoggedIn: true, user: normalizeUser(user) });
+            } catch (error) {
+              const latest = getAuthSession();
+              if (!sameSession(session, latest) || session.revision !== latest.revision) return get().checkAuth();
+              const { BearerUserMismatchError } = await import('@/lib/auth/verifyBearer');
+              const status = (error as { response?: { status?: number } }).response?.status;
+              if (error instanceof BearerUserMismatchError || status === 403) {
+                const { handleAuthFailure } = await import('@/lib/auth/tokenManager');
+                await handleAuthFailure(session);
+              } else if (status === 401) {
+                try {
+                  const { refreshAccessToken } = await import('@/lib/auth/tokenManager');
+                  await refreshAccessToken(session);
+                  return get().checkAuth();
+                } catch { /* 갱신 경로가 인증 거절 또는 결과 불명을 처리한다. */ }
+              } else {
+                if (retryTimer) clearTimeout(retryTimer);
+                retryTimer = setTimeout(() => { void get().checkAuth(); }, 5000);
+              }
+            }
             return;
           }
 
@@ -82,7 +119,7 @@ const useAuthStore = create<AuthState>()(
             return authCheckPromise;
           }
 
-          set({ authStatus: 'checking', isLoggedIn: false, user: null });
+          setChecking(null);
           let checkLatest = false;
           authCheckSession = session;
           authCheckPromise = (async () => {
@@ -90,6 +127,13 @@ const useAuthStore = create<AuthState>()(
               const { getCurrentUser } = await import('@/lib/api/auth');
               const currentUser = await getCurrentUser({ fresh: true });
               if (sameSession(session, getAuthSession()) && !getAuthSession().loggingOut) {
+                const { verifyNotificationSession } = await import('@/lib/auth/sessionLedger');
+                const verified = await verifyNotificationSession(getAuthSession(), currentUser.id);
+                if (!sameSession(verified, getAuthSession()) || getAuthSession().loggingOut) {
+                  checkLatest = true;
+                  return;
+                }
+                verifiedAuthStamp = authStamp(getAuthSession(), currentUser.id);
                 set({ authStatus: 'authenticated', isLoggedIn: true, user: normalizeUser(currentUser) });
               } else {
                 const current = getAuthSession();

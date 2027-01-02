@@ -112,8 +112,9 @@ const SessionNotifications = () => {
 
   const isCurrentSession = (session: AuthSession) => {
     const current = getAuthSession();
-    return !current.loggingOut && !current.transitioning && !current.failureId &&
-      current.userId === user?.id && sameSession(session, current);
+    return Boolean(sessionKey && session.id === sessionKey && current.id === sessionKey &&
+      !current.loggingOut && !current.transitioning && !current.failureId &&
+      current.userId === user?.id && sameSession(session, current));
   };
   const verifyCurrent = async (session: AuthSession) => {
     if (!isCurrentSession(session) || !user?.id) return false;
@@ -135,7 +136,7 @@ const SessionNotifications = () => {
     },
     onSuccess: async (_result, { session }) => {
       if (!await verifyCurrent(session)) return;
-      queryClient.invalidateQueries({ queryKey: ['notifications'] });
+      queryClient.invalidateQueries({ queryKey: ['notifications', user?.id, sessionKey] });
       updateUnreadAfterChange(session);
     },
   });
@@ -148,7 +149,7 @@ const SessionNotifications = () => {
     },
     onSuccess: async session => {
       if (!await verifyCurrent(session)) return;
-      queryClient.invalidateQueries({ queryKey: ['notifications'] });
+      queryClient.invalidateQueries({ queryKey: ['notifications', user?.id, sessionKey] });
       setUnreadCount(0);
       publishUnreadCountToSseWorker(0, session.id);
     },
@@ -161,7 +162,7 @@ const SessionNotifications = () => {
     },
     onSuccess: async (_result, { session, unread }) => {
       if (!await verifyCurrent(session)) return;
-      queryClient.invalidateQueries({ queryKey: ['notifications'] });
+      queryClient.invalidateQueries({ queryKey: ['notifications', user?.id, sessionKey] });
       if (unread) updateUnreadAfterChange(session);
     },
   });
@@ -188,9 +189,9 @@ const SessionNotifications = () => {
         await readMutation.mutateAsync({ id: notification.id, session });
         if (!isCurrent()) return;
       } catch (error) {
-        if (!isCurrent()) return;
+        if (!isCurrent() || !await verifyCurrent(session)) return;
         if (hasProblemType(error, RESOURCE_NOT_FOUND)) {
-          queryClient.invalidateQueries({ queryKey: ['notifications'] });
+          queryClient.invalidateQueries({ queryKey: ['notifications', user?.id, sessionKey] });
         } else {
           alert(getApiErrorMessage(error, '알림 읽음 처리에 실패했습니다.'));
         }
@@ -209,7 +210,7 @@ const SessionNotifications = () => {
         const diary = await getDiaryById(notification.relatedDiaryId, true);
         if (isCurrent() && await verifyCurrent(session) && isCurrent()) setSelectedDiary(diary);
       } catch (error) {
-        if (!isCurrent()) return;
+        if (!isCurrent() || !await verifyCurrent(session)) return;
         console.error('일기 정보를 불러오는데 실패했습니다:', error);
         alert(getApiErrorMessage(error, '일기 정보를 불러오는데 실패했습니다.'));
       } finally {
@@ -219,7 +220,7 @@ const SessionNotifications = () => {
     }
 
     const url = await resolveNotificationNavigationPath(notification);
-    if (url && isCurrent()) {
+    if (url && isCurrent() && await verifyCurrent(session) && isCurrent()) {
       router.push(url);
     }
   };
@@ -258,12 +259,12 @@ const SessionNotifications = () => {
   const handleDeleteClick = (e: React.MouseEvent, notification: Notification) => {
     e.stopPropagation();
     const session = getAuthSession();
-    const isCurrent = () => mountedRef.current && !getAuthSession().loggingOut && sameSession(session, getAuthSession());
+    const isCurrent = () => mountedRef.current && isCurrentSession(session);
     deleteMutation.mutate({ id: notification.id, session, unread: !notification.isRead }, {
-      onError: (error) => {
-        if (!isCurrent()) return;
+      onError: async (error) => {
+        if (!isCurrent() || !await verifyCurrent(session)) return;
         if (hasProblemType(error, RESOURCE_NOT_FOUND)) {
-          queryClient.invalidateQueries({ queryKey: ['notifications'] });
+          queryClient.invalidateQueries({ queryKey: ['notifications', user?.id, sessionKey] });
           return;
         }
 
